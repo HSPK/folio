@@ -232,9 +232,12 @@ export function createSlashMenu(
       menu.style.maxHeight = `${Math.min(352, placement === "below" ? below : above)}px`;
       const bounds = menu.getBoundingClientRect();
       const left = Math.min(Math.max(12, coordinates.left), window.innerWidth - bounds.width - 12);
-      const top = placement === "above" ? Math.max(12, coordinates.top - bounds.height - 8) : coordinates.bottom + 8;
       menu.style.left = `${left}px`;
-      menu.style.top = `${top}px`;
+      menu.style.top = placement === "above" ? "auto" : `${coordinates.bottom + 8}px`;
+      menu.style.bottom =
+        placement === "above"
+          ? `${Math.min(window.innerHeight - 12 - bounds.height, window.innerHeight - coordinates.top + 8)}px`
+          : "auto";
     });
   }
   function perform(item: SlashItem | undefined, state: EditorSession | null, range: TextSelectionRange | null) {
