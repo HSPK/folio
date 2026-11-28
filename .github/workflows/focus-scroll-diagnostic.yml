@@ -32,7 +32,7 @@ jobs:
       - run: npm run build
         working-directory: web
       - run: cargo build --locked -p folio-cli
-      - run: npx playwright test --grep "Image block viewport when using Escape with a distant caret" --repeat-each=30 --max-failures=1 --output ../build/focus-scroll-diagnostic
+      - run: npx playwright test --grep "Image block viewport when using Escape with a distant caret" --repeat-each=60 --max-failures=1 --output ../build/focus-scroll-diagnostic
         working-directory: web
       - uses: actions/upload-artifact@v4
         if: always()

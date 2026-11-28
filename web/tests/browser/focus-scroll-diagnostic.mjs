@@ -6,7 +6,8 @@ export async function installFocusScrollDiagnostic(page) {
       if (trace.length >= 1000) return;
       const selection = document.getSelection();
       trace.push({
-        phase, detail, time: performance.now(), top: scroller.scrollTop, left: scroller.scrollLeft,
+        phase, detail, time: performance.now(),
+        ...(phase === "scroll" ? { top: scroller.scrollTop, left: scroller.scrollLeft } : {}),
         active: document.activeElement?.className,
         anchor: selection?.anchorOffset, focus: selection?.focusOffset,
         text: selection?.focusNode?.textContent?.slice(0, 40),
@@ -44,8 +45,8 @@ export async function installFocusScrollDiagnostic(page) {
         finally { capture(`selection-${name}-after`); }
       };
     }
-    for (const name of ["scroll", "focusin", "focusout", "selectionchange"])
-      document.addEventListener(name, () => capture(name), true);
+    for (const name of ["scroll", "focusin", "focusout", "selectionchange", "transitionend"])
+      document.addEventListener(name, event => capture(name, event.target?.className ?? ""), true);
     capture("installed");
   });
 }
