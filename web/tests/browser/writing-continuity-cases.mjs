@@ -24,60 +24,95 @@ test("typing and Enter follow a native caret before selectionchange reaches the 
 });
 
 test("native navigation immediately after focusing cannot be undone by delayed focus repair", async ({ page }) => {
-  await openFixture(page, "Focus-caret.md", "# Code\n\n```js\nconst a = 1;\nconst b = 2;\n```\n");
-  await page.evaluate(() => {
-    window.focusCallbacks = [];
-    window.nativeFocusTimeout = window.setTimeout;
-    window.setTimeout = (callback, delay, ...args) => {
-      if (delay === 20 && typeof callback === "function") {
-        window.focusCallbacks.push(() => callback(...args));
-        return 0;
+  for (const beforeNavigation of [false, true]) {
+    await openFixture(page, `Focus-caret-${beforeNavigation}.md`, "# Code\n\n```js\nconst a = 1;\nconst b = 2;\n```\n");
+    await page.evaluate(() => {
+      window.focusCallbacks = [];
+      window.nativeFocusTimeout = window.setTimeout;
+      window.setTimeout = (callback, delay, ...args) => {
+        if (delay === 20 && typeof callback === "function") {
+          window.focusCallbacks.push(() => callback(...args));
+          return 0;
+        }
+        return window.nativeFocusTimeout(callback, delay, ...args);
+      };
+      window.holdFocusSelection = event => event.stopImmediatePropagation();
+      document.addEventListener("selectionchange", window.holdFocusSelection, true);
+      window.holdFocusKeyUp = event => event.stopImmediatePropagation();
+      document.addEventListener("keyup", window.holdFocusKeyUp, true);
+    });
+    try {
+      const code = page.locator(".ProseMirror code");
+      // Hover initializes the deferred code viewport before measuring its text.
+      await code.hover();
+      const position = await code.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const first = range.getClientRects()[0];
+        const bounds = node.getBoundingClientRect();
+        return {
+          x: Math.round(first.left - bounds.left + 3),
+          y: Math.round(first.top - bounds.top + first.height / 2),
+        };
+      });
+      await code.click({ position });
+      await expect(page.locator(".ProseMirror")).toBeFocused();
+      if (beforeNavigation) {
+        await page.evaluate(() => {
+          const early = window.focusCallbacks.splice(0, Math.max(0, window.focusCallbacks.length - 1));
+          for (const callback of early) callback();
+        });
       }
-      return window.nativeFocusTimeout(callback, delay, ...args);
-    };
-    window.holdFocusSelection = event => event.stopImmediatePropagation();
-    document.addEventListener("selectionchange", window.holdFocusSelection, true);
-    window.holdFocusKeyUp = event => event.stopImmediatePropagation();
-    document.addEventListener("keyup", window.holdFocusKeyUp, true);
-  });
-  try {
-    const code = page.locator(".ProseMirror code");
-    // Hover initializes the deferred code viewport before measuring its text.
-    await code.hover();
-    const position = await code.evaluate(node => {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      const first = range.getClientRects()[0];
-      const bounds = node.getBoundingClientRect();
-      return { x: Math.round(first.left - bounds.left + 3), y: Math.round(first.top - bounds.top + first.height / 2) };
-    });
-    await code.click({ position });
-    await expect(page.locator(".ProseMirror")).toBeFocused();
-    await page.keyboard.press(documentEndShortcut);
-    const caret = await code.evaluate(node => {
-      const selection = document.getSelection();
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      range.setEnd(selection.focusNode, selection.focusOffset);
-      return { prefix: range.toString(), active: document.activeElement?.tagName, offset: selection.focusOffset };
-    });
-    expect(caret.prefix, JSON.stringify(caret)).toBe("const a = 1;\nconst b = 2;");
-    expect(await page.evaluate(() => window.focusCallbacks.length)).toBeGreaterThan(0);
-    await page.evaluate(() => {
-      window.setTimeout = window.nativeFocusTimeout;
-      for (const callback of window.focusCallbacks) callback();
-      document.removeEventListener("selectionchange", window.holdFocusSelection, true);
-      document.removeEventListener("keyup", window.holdFocusKeyUp, true);
-    });
-    await page.keyboard.insertText("!");
-    await expect(page.locator(".ProseMirror code")).toHaveJSProperty("textContent", "const a = 1;\nconst b = 2;!");
-  } finally {
-    await page.evaluate(() => {
-      window.setTimeout = window.nativeFocusTimeout;
-      document.removeEventListener("selectionchange", window.holdFocusSelection, true);
-      document.removeEventListener("keyup", window.holdFocusKeyUp, true);
-    });
+      await page.keyboard.press(documentEndShortcut);
+      const caret = await code.evaluate(node => {
+        const selection = document.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        range.setEnd(selection.focusNode, selection.focusOffset);
+        return { prefix: range.toString(), active: document.activeElement?.tagName, offset: selection.focusOffset };
+      });
+      expect(caret.prefix, JSON.stringify(caret)).toBe("const a = 1;\nconst b = 2;");
+      await page.evaluate(() => {
+        window.setTimeout = window.nativeFocusTimeout;
+        for (const callback of window.focusCallbacks) callback();
+        document.removeEventListener("selectionchange", window.holdFocusSelection, true);
+        document.removeEventListener("keyup", window.holdFocusKeyUp, true);
+      });
+      await expect(page.locator(".ProseMirror")).toBeFocused();
+      expect(
+        await code.evaluate(node => {
+          const selection = document.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          range.setEnd(selection.focusNode, selection.focusOffset);
+          return range.toString();
+        }),
+      ).toBe("const a = 1;\nconst b = 2;");
+      await page.keyboard.insertText("!");
+      await expect(page.locator(".ProseMirror code")).toHaveJSProperty("textContent", "const a = 1;\nconst b = 2;!");
+      await expect(page.locator(".ProseMirror")).toHaveClass(/ProseMirror-focused/);
+      await page.locator(".ProseMirror").evaluate(node => node.blur());
+      await expect(page.locator(".ProseMirror")).not.toHaveClass(/ProseMirror-focused/);
+    } finally {
+      await page.evaluate(() => {
+        window.setTimeout = window.nativeFocusTimeout;
+        document.removeEventListener("selectionchange", window.holdFocusSelection, true);
+        document.removeEventListener("keyup", window.holdFocusKeyUp, true);
+      });
+    }
   }
+});
+
+test("native focus preserves a triple-click text range before typing", async ({ page }) => {
+  const source = "# Native selection\n\nFirst.\n\nMiddle paragraph.\n\nLast.\n";
+  await openFixture(page, "Native-triple-click.md", source);
+  const editor = page.locator(".ProseMirror");
+  await editor.locator("p").nth(1).click({ clickCount: 3 });
+  await expect(editor).toBeFocused();
+  expect(await page.evaluate(() => document.getSelection().toString())).toBe("Middle paragraph.");
+  await page.keyboard.insertText("Replaced.");
+  await expect(editor.locator("p")).toHaveText(["First.", "Replaced.", "Last."]);
+  await expect(page.locator("#editor")).toHaveValue(source.replace("Middle paragraph.", "Replaced."));
 });
 
 async function pressBelowDocument(page) {
@@ -129,7 +164,9 @@ test("a trailing code block can be left by pointer, Arrow Down and a second empt
   await expect(page.locator(".ProseMirror > p").last()).toHaveText("After arrow");
   await expect(code).toHaveText("const a = 1;\nconst b = 2;!");
 
-  await expect(page.locator("#editor")).toHaveValue("# Code\n\n```js\nconst a = 1;\nconst b = 2;!\n```\n\nAfter arrow\n");
+  await expect(page.locator("#editor")).toHaveValue(
+    "# Code\n\n```js\nconst a = 1;\nconst b = 2;!\n```\n\nAfter arrow\n",
+  );
   await openFixture(page, "Leave-code-enter.md", "# Code\n\n```js\nconst a = 1;\nconst b = 2;!\n```\n");
   await code.click();
   await page.keyboard.press(documentEndShortcut);

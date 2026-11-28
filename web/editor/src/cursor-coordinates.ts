@@ -45,13 +45,10 @@ export function syncViewSelection(view: EditorView) {
   }
 }
 
-export function syncNativeFocus(view: EditorView) {
-  // This public focus hook queues before ProseMirror's equally delayed focus repair.
-  setTimeout(() => {
-    if (!view.isDestroyed && !view.composing && view.hasFocus() && view.state.selection instanceof TextSelection)
-      syncViewSelection(view);
-  }, 20);
-  return false;
+export function handleNativeFocus(view: EditorView, event: FocusEvent) {
+  // Own focus so a delayed model-to-DOM repair cannot undo native navigation.
+  view.dom.classList.toggle("ProseMirror-focused", event.type === "focus");
+  return true;
 }
 
 export function focusEditorView(view: EditorView, selection: Selection | null = null) {

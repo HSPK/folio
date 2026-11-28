@@ -27,7 +27,7 @@ import { deferScrollbars } from "./scrollbars.ts";
 import { createSlashMenu } from "./slash-menu.ts";
 import { math } from "./math.ts";
 import { replaceRemoteSource } from "./remote-source.ts";
-import { currentViewSelection, jumpToHeading, syncNativeFocus } from "./cursor-coordinates.ts";
+import { currentViewSelection, focusEditorView, handleNativeFocus, jumpToHeading } from "./cursor-coordinates.ts";
 import { createLiveCaret } from "./live-caret.ts";
 import { mountMetadata } from "./metadata.ts";
 import { wiki } from "./wiki.ts";
@@ -320,11 +320,12 @@ function createOwnedEditor(
                 event.preventDefault();
                 return true;
               },
-              focus(view) {
+              focus(view, event) {
                 if (state.metadata) state.metadata.navigation = null;
                 publishSelection(state, view);
-                return syncNativeFocus(view);
+                return handleNativeFocus(view, event);
               },
+              blur: handleNativeFocus,
             },
           },
           view(view) {
@@ -569,7 +570,7 @@ function createOwnedEditor(
       return true;
     },
     focus() {
-      if (isReadySession(session)) session.view.dom.focus({ preventScroll: true });
+      if (isReadySession(session)) focusEditorView(session.view);
     },
     selectAtPoint(x: number, y: number) {
       if (!isReadySession(session)) return false;
