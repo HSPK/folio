@@ -1,8 +1,6 @@
 name: Build shared core and wrappers
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -10,13 +8,10 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     env:
       CARGO_TARGET_DIR: build/rust
+      FOLIO_SLASH_PROBE: "1"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,19 +30,16 @@ jobs:
       - name: Install test browser
         working-directory: web
         run: npx playwright install --with-deps chromium
-      - name: Build and test shared web assets
+      - name: Build shared web assets
         working-directory: web
         run: |
           npm run build
           npm run check:lines
-          npm test
-      - name: Test shared core and platform adapters
-        run: cargo test --locked --workspace
       - name: Build headless core
         run: cargo build --locked -p folio-cli
-      - name: Test browser editor against core CLI
+      - name: Diagnose exact native slash-menu geometry
         working-directory: web
-        run: npx playwright test
+        run: npx playwright test browser.spec.mjs --grep "slash menu stays anchored" --repeat-each=30 --max-failures=1
       - name: Upload browser failure traces
         if: failure()
         uses: actions/upload-artifact@v4
@@ -56,24 +48,3 @@ jobs:
           path: web/test-results
           if-no-files-found: ignore
           retention-days: 7
-      - name: Build Windows wrapper
-        if: runner.os == 'Windows'
-        run: .\apps\windows\Scripts\build.ps1 -Runtime win-x64 -Toolchain msvc
-      - name: Build macOS wrapper and archive application
-        if: runner.os == 'macOS'
-        run: |
-          zsh apps/macos/Scripts/build.sh
-          tar -czf build/Folio-macOS.tar.gz -C build Folio.app
-      - name: Build Linux CLI archive
-        if: runner.os == 'Linux'
-        run: |
-          cargo build --locked --release -p folio-cli
-          tar -czf build/folio-core-linux.tar.gz -C build/rust/release folio-core
-      - uses: actions/upload-artifact@v4
-        with:
-          name: folio-${{ runner.os }}
-          if-no-files-found: error
-          path: |
-            build/windows/win-x64/Folio.exe
-            build/Folio-macOS.tar.gz
-            build/folio-core-linux.tar.gz

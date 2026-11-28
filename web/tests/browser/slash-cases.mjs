@@ -1,5 +1,46 @@
 import { test, expect, openFixture } from "./fixture.mjs";
 
+test.beforeEach(async ({ page }) => {
+  if (!process.env.FOLIO_SLASH_PROBE) return;
+  await page.addInitScript(() => {
+    window.slashGeometry = [];
+    const record = value => {
+      if (window.slashGeometry.length < 4000) window.slashGeometry.push({ at: performance.now(), ...value });
+    };
+    const bounds = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () {
+      const rect = bounds.call(this);
+      if (this.id === "folio-slash-menu") {
+        const paragraph = document.querySelector(".ProseMirror .folio-slash-query")?.closest("p");
+        const anchor = paragraph ? bounds.call(paragraph) : null;
+        record({
+          kind: "menu", query: paragraph?.textContent,
+          top: rect.top, bottom: rect.bottom, height: rect.height, style: this.getAttribute("style"),
+          anchorTop: anchor?.top, anchorBottom: anchor?.bottom,
+          scrollTop: paragraph?.closest("[data-editor-scroller]")?.scrollTop,
+        });
+      }
+      return rect;
+    };
+    const ranges = Range.prototype.getClientRects;
+    Range.prototype.getClientRects = function () {
+      const rects = ranges.call(this);
+      if (this.startContainer.parentElement?.closest(".folio-slash-query")) record({
+        kind: "range", text: this.startContainer.textContent?.slice(0, 16),
+        from: this.startOffset, to: this.endOffset,
+        rects: Array.from(rects, rect => ({ top: rect.top, bottom: rect.bottom, left: rect.left, height: rect.height })),
+      });
+      return rects;
+    };
+  });
+});
+test.afterEach(async ({ page }) => {
+  if (!process.env.FOLIO_SLASH_PROBE) return;
+  await test.info().attach("slash-geometry", {
+    body: JSON.stringify(await page.evaluate(() => window.slashGeometry), null, 2), contentType: "application/json",
+  });
+});
+
 for (const [side, narrow] of [["above", false], ["below", false], ["above", true]]) {
   test(`slash menu stays anchored ${side} during filtering and refresh ${narrow ? "on a narrow screen" : "on desktop"}`, async ({ page, browserName }) => {
     await page.setViewportSize({ width: narrow ? 390 : 1440, height: 650 });
