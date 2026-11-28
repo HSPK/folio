@@ -1,4 +1,5 @@
 import { test, expect, primaryModifier, chooseView, openMoreAction, openSettingsDialog } from "./fixture.mjs";
+import { collaborativeLibrary } from "./collaboration-cases.mjs";
 
 test("copy works without the async clipboard and keeps the editor unchanged", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read"]);
@@ -19,6 +20,138 @@ test("startup reconnects after a transport failure without a manual action", asy
   await expect(page.locator("#connection-label")).toHaveAttribute("data-state", "ready", { timeout: 15000 });
   await expect(page.locator(".ProseMirror")).toBeVisible();
   expect(attempts).toBe(3);
+});
+
+for (const phase of ["waiting", "reconnecting"]) {
+  test(`explicit note navigation survives a background outage while ${phase}`, async ({ page }) => {
+    const second = page.locator('[data-path="Second.md"]');
+    const id = await second.getAttribute("data-resource-id");
+    let releaseSession;
+    let releaseRead;
+    let sessionRequests = 0;
+    let readRequests = 0;
+    let writes = 0;
+    const session = new Promise(resolve => { releaseSession = resolve; });
+    const read = new Promise(resolve => { releaseRead = resolve; });
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/api/document" && request.method() !== "GET") writes += 1;
+    });
+    await page.route("**/api/session", async route => {
+      sessionRequests += 1;
+      await session;
+      await route.continue();
+    });
+    await page.route("**/api/document?*", async route => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("id") === id && url.searchParams.get("render") !== "stamp") {
+        readRequests += 1;
+        await read;
+      }
+      await route.continue();
+    });
+    let fail = true;
+    await page.route("**/api/tree", async route => {
+      if (!fail) return route.continue();
+      fail = false;
+      await route.abort("connectionfailed");
+    });
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect(page.locator("#connection-label")).toHaveAttribute("data-state", "error");
+      if (phase === "reconnecting") await expect.poll(() => sessionRequests).toBe(1);
+      await second.click();
+      await expect(page.locator("#loading-message")).toHaveText("Opening “Second”…");
+      await expect.poll(() => readRequests).toBe(1);
+      await expect.poll(() => sessionRequests).toBe(1);
+      await expect(page.locator("#loading-message")).toHaveText("Opening “Second”…");
+      releaseSession();
+      await expect(page.locator("#connection-label")).toHaveAttribute("data-state", "ready");
+      await expect(page.locator("#loading-message")).toHaveText("Opening “Second”…");
+      releaseRead();
+      await expect(second).toHaveAttribute("aria-current", "page");
+      await expect(page.locator("#document-title")).toHaveText("Second");
+      expect(writes).toBe(0);
+    } finally {
+      releaseSession();
+      releaseRead();
+    }
+  });
+}
+
+test("background recovery keeps a newer note route while the project catalog is delayed", async ({ browser }) => {
+  const library = await collaborativeLibrary(browser, { participants: 1, source: true });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  try {
+    const [page] = library.pages;
+    await expect(page.locator("#editor")).toHaveValue(/Alpha/);
+    let catalogs = 0;
+    await page.route("**/api/projects", async route => {
+      catalogs += 1;
+      await held;
+      await route.continue();
+    });
+    await page.route("**/api/tree", route => route.abort("connectionfailed"), { times: 1 });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(page.locator("#connection-label")).toHaveAttribute("data-state", "error");
+    await expect.poll(() => catalogs).toBe(1);
+    await page.locator('[data-path="Other.md"]').click();
+    await expect(page.locator("#document-title")).toHaveText("Other");
+    const destination = page.url();
+    release();
+    await expect(page.locator("#connection-label")).toHaveAttribute("data-state", "ready");
+    await expect(page).toHaveURL(destination);
+    await expect(page.locator("#document-title")).toHaveText("Other");
+    await expect(page.locator("#editor")).toHaveValue("# Other\n");
+  } finally { release(); await library.close(); }
+});
+
+test("background recovery does not replace a pending note after the initial note failed", async ({ page }) => {
+  const initial = await page.locator('[data-path="README.md"]').getAttribute("data-resource-id");
+  const second = page.locator('[data-path="Second.md"]');
+  const target = await second.getAttribute("data-resource-id");
+  let releaseSession;
+  let releaseRead;
+  let sessions = 0;
+  let reads = 0;
+  let failed = false;
+  const session = new Promise(resolve => { releaseSession = resolve; });
+  const read = new Promise(resolve => { releaseRead = resolve; });
+  await page.route("**/api/session", async route => {
+    if (++sessions > 1) await session;
+    await route.continue();
+  });
+  await page.route("**/api/document?*", async route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("render") !== "stamp") {
+      if (url.searchParams.get("id") === initial && !failed) {
+        failed = true;
+        return route.abort("connectionfailed");
+      }
+      if (url.searchParams.get("id") === target) {
+        reads += 1;
+        await read;
+      }
+    }
+    await route.continue();
+  });
+  try {
+    await page.reload();
+    await expect(page.locator("#connection-label")).toHaveAttribute("data-state", "error");
+    await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "empty");
+    await expect.poll(() => sessions).toBe(2);
+    await second.click();
+    await expect.poll(() => reads).toBe(1);
+    releaseSession();
+    await expect(page.locator("#connection-label")).toHaveAttribute("data-state", "ready");
+    await expect(page.locator("#loading-message")).toHaveText("Opening “Second”…");
+    releaseRead();
+    await expect(page.locator("#document-title")).toHaveText("Second");
+    await expect(second).toHaveAttribute("aria-current", "page");
+  } finally {
+    releaseSession();
+    releaseRead();
+  }
 });
 
 test("footer hints stay in the floating list and an empty workspace remains quiet", async ({ page }) => {

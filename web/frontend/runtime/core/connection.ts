@@ -30,7 +30,7 @@ import { storeLayoutPreference } from "./layout";
 import { api } from "./api";
 import { scheduleAppearancePolling, stopAppearancePolling } from "./appearance";
 import { appState } from "./bootstrap";
-import { clearServiceOutage } from "./recovery";
+import { clearServiceOutage, connectivity } from "./recovery";
 import { ApiError, aborted, documentNotice, notice, previewStatus } from "./dom";
 
 export async function connect({
@@ -45,18 +45,20 @@ export async function connect({
   const owner = applicationSignal();
   const scope = authenticationSession.scope;
   if (scope.signal.aborted) return;
+  const recovering =
+    connectivity.serviceLost && !restoreWorkspace && selectedProject === undefined && Boolean(appState.currentRoot);
   stopAppearancePolling();
   appState.connectionController?.abort();
   appState.treeController?.abort();
   appState.treeGate.invalidate();
   libraryModel.update({ loading: false });
-  cancelDocumentLoad();
+  if (!recovering) cancelDocumentLoad();
   invalidatePreview();
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, scope.signal, owner]);
   appState.connectionController = controller;
   const ticket = appState.connectionGate.next();
-  let selected: symbol | undefined;
+  let selected = recovering ? projectModel.selection : undefined;
   const current = () =>
     !owner.aborted &&
     authenticationSession.isCurrent(scope) &&
@@ -75,14 +77,16 @@ export async function connect({
     const preferences = refreshSharedPreferences(signal, selectedProject === projectModel.selection);
     void preferences.catch(() => {}); // A canceled or unavailable destination may not consume this read.
     const [resolved] = await Promise.all([
-      resolvePageRoute(appState.committedUrl, signal, () => catalog),
+      recovering ? null : resolvePageRoute(appState.committedUrl, signal, () => catalog),
       catalog,
       workspace,
     ]);
     if (!current()) return;
-    appState.committedUrl = resolved.href;
+    if (resolved) appState.committedUrl = resolved.href;
     if (restoreWorkspace) restoreActiveWorkspaceNote();
-    if (!(await ensureProject(current))) {
+    if (recovering && authenticationSession.mode === "users" && !projectModel.active)
+      throw new ApiError("Project unavailable", 403);
+    if (!recovering && !(await ensureProject(current))) {
       if (!current()) return;
       clearServiceOutage();
       refreshControls();
@@ -96,7 +100,7 @@ export async function connect({
     let initialRead: InitialDocumentRead | undefined;
     // Preferences pick the response representation (source vs rendered); the session need not precede the read.
     const prepareNote = preferences.then(() => {
-      if (!destination || !current() || documentSession.current) return;
+      if (!destination || !current() || documentSession.current || documentSession.loading) return;
       const url = documentReadUrl(destination);
       const result = api(url, { decode: decodedDocument, signal });
       void result.catch(() => {});
@@ -124,6 +128,7 @@ export async function connect({
     scheduleAppearancePolling();
     void refreshFiles(prepared);
     prepared = undefined;
+    if (documentSession.loading) return;
     const asset = new URL(appState.committedUrl).searchParams.get("asset");
     const remembered = restoreWorkspace ? rememberedFilePanel() : null;
     if (asset || (remembered && remembered.project === (projectModel.active?.id ?? "local"))) {

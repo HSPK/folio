@@ -229,7 +229,7 @@ export async function navigateTo(
     clearDocument(makeNoteUrl(targetUrl, null), mode);
     return true;
   }
-  if (appState.connectionState !== "ready") {
+  if (appState.connectionState !== "ready" && !connectivity.serviceLost) {
     if (mode === "pop") restoreCommittedUrl();
     return false;
   }
@@ -338,4 +338,4 @@ export function restoreViewPosition() {
   documentState.pendingViewPosition = null;
   return true;
 }
-import { isConnectionLoss } from "../core/recovery";
+import { connectivity, isConnectionLoss } from "../core/recovery";
