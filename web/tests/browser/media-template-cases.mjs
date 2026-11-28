@@ -145,6 +145,7 @@ test("daily templates create tagged notes and dropped images respect compression
   const name = `${title}.md`;
   await page.locator("#create-note").click();
   await expect(page.locator(".ProseMirror")).toContainText("Priorities");
+  await expect(page.locator(`#file-list [data-path="${name}"]`)).toBeVisible();
   expect(await fs.readFile(path.join(root, name), "utf8")).toContain("tags: [journal]");
   await openSettingsDialog(page);
   await selectSettingsSection(page, "library");

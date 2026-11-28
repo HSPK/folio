@@ -361,6 +361,8 @@ for (const [label, body, selector] of [
       const source = "Origin.\n\n" + Array.from({ length: 40 }, (_, index) => `Paragraph ${index}.\n\n`).join("")
         + body + "\n" + "Tail.\n\n".repeat(20);
       await openFixture(page, `Menu-focus-${label.replaceAll(" ", "-")}-${dismissBy}.md`, source);
+      if (process.env.FOLIO_SCROLL_DIAGNOSTIC)
+        await (await import("./focus-scroll-diagnostic.mjs")).installFocusScrollDiagnostic(page);
       const editor = page.locator(".ProseMirror");
       const origin = editor.locator(":scope > p").first();
       await clickCaret(origin, 2);
@@ -381,6 +383,8 @@ for (const [label, body, selector] of [
       await expect(editor).toBeFocused();
       const after = await scroller.evaluate(node => new Promise(resolve =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve({ top: node.scrollTop, left: node.scrollLeft })))));
+      if (process.env.FOLIO_SCROLL_DIAGNOSTIC)
+        console.log("FOLIO_SCROLL_TRACE", JSON.stringify({ before, after, trace: await page.evaluate(() => window.folioScrollTrace) }));
       expect(after).toEqual(before);
       await expect(page.locator("#editor")).toHaveValue(source);
       await page.keyboard.insertText("X");
