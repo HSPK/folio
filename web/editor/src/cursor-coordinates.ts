@@ -46,6 +46,26 @@ export function syncViewSelection(view: EditorView) {
 }
 
 function syncNavigationSelection(view: EditorView, event: KeyboardEvent) {
+  const trace = (window as Window & { folioNativeTrace?: unknown[] }).folioNativeTrace;
+  const capture = (phase: string) => {
+    if (!trace) return;
+    const native = view.dom.ownerDocument.getSelection();
+    trace.push({
+      phase,
+      time: performance.now(),
+      key: event.key,
+      type: event.type,
+      prevented: event.defaultPrevented,
+      destroyed: view.isDestroyed,
+      focused: !view.isDestroyed && view.hasFocus(),
+      text: view.state.selection instanceof TextSelection,
+      model: [view.state.selection.anchor, view.state.selection.head],
+      active: view.dom.ownerDocument.activeElement?.tagName,
+      offset: native?.focusOffset,
+      node: native?.focusNode?.nodeName,
+    });
+  };
+  capture("received");
   if (
     event.isComposing ||
     view.composing ||
@@ -53,6 +73,7 @@ function syncNavigationSelection(view: EditorView, event: KeyboardEvent) {
   )
     return false;
   const sync = () => {
+    capture("sync-before");
     if (
       (event.type !== "keydown" || !event.defaultPrevented) &&
       !view.isDestroyed &&
@@ -60,6 +81,7 @@ function syncNavigationSelection(view: EditorView, event: KeyboardEvent) {
       view.state.selection instanceof TextSelection
     )
       syncViewSelection(view);
+    capture("sync-after");
   };
   // Keyup is prompt when available; the native default action also needs a fallback when it is omitted.
   if (event.type === "keyup") queueMicrotask(sync);

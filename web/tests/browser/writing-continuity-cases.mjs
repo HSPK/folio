@@ -26,11 +26,22 @@ test("typing and Enter follow a native caret before selectionchange reaches the 
 test("native navigation immediately after focusing cannot be undone by delayed focus repair", async ({ page }) => {
   await openFixture(page, "Focus-caret.md", "# Code\n\n```js\nconst a = 1;\nconst b = 2;\n```\n");
   await page.evaluate(() => {
+    window.folioNativeTrace = [];
     window.focusCallbacks = [];
     window.nativeFocusTimeout = window.setTimeout;
     window.setTimeout = (callback, delay, ...args) => {
       if (delay === 20 && typeof callback === "function") {
-        window.focusCallbacks.push(() => callback(...args));
+        window.focusCallbacks.push(() => {
+          window.folioNativeTrace.push({
+            phase: "focus-before", time: performance.now(), source: String(callback),
+            active: document.activeElement?.tagName, offset: document.getSelection()?.focusOffset,
+          });
+          callback(...args);
+          window.folioNativeTrace.push({
+            phase: "focus-after", time: performance.now(),
+            active: document.activeElement?.tagName, offset: document.getSelection()?.focusOffset,
+          });
+        });
         return 0;
       }
       return window.nativeFocusTimeout(callback, delay, ...args);
@@ -77,6 +88,7 @@ test("native navigation immediately after focusing cannot be undone by delayed f
       document.removeEventListener("selectionchange", window.holdFocusSelection, true);
       document.removeEventListener("keyup", window.holdFocusKeyUp, true);
     });
+    console.log("FOLIO_NATIVE_TRACE", JSON.stringify(await page.evaluate(() => window.folioNativeTrace)));
   }
 });
 
