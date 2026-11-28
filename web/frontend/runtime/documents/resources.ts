@@ -94,6 +94,7 @@ export function rememberResources(payload: unknown, project: string): void {
   }
   for (const reference of Array.isArray(payload.references) ? payload.references : []) {
     if (!isRecord(reference)) continue;
+    if (reference.available === false) continue;
     const referenceProject = typeof reference.project === "string" ? reference.project : project;
     changed = rememberResource(reference, referenceProject) || changed;
     if (typeof reference.source === "string") {

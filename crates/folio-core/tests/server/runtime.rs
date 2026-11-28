@@ -77,6 +77,7 @@ fn previews_are_sanitized_and_resolve_links_for_unsaved_documents() {
     let workspace = Workspace::new();
     workspace.write("guides/new.md", "");
     workspace.write("new.md", "");
+    workspace.write("README.md", "# Home\n");
     let server = start(&workspace.root, 0).unwrap();
     let client = Client::new(&server);
     let nested_id = client.resource_id("guides/new.md", "document");
@@ -92,6 +93,13 @@ fn previews_are_sanitized_and_resolve_links_for_unsaved_documents() {
     assert!(html.contains("&lt;script&gt;"));
     assert!(!html.contains("<script>"));
     let references = body["references"].as_array().unwrap();
+    assert_eq!(
+        references
+            .iter()
+            .find(|item| item["source"] == "README.md")
+            .unwrap()["available"],
+        true
+    );
     let home = references
         .iter()
         .find(|item| item["source"] == "README.md")
@@ -142,6 +150,19 @@ fn previews_are_sanitized_and_resolve_links_for_unsaved_documents() {
     assert_ne!(
         root_preview.json()["references"][0]["id"],
         nested_preview.json()["references"][0]["id"]
+    );
+    assert_eq!(root_preview.json()["references"][0]["available"], false);
+    assert_eq!(nested_preview.json()["references"][0]["available"], false);
+    workspace.write("next.md", "# Ready\n");
+    let published = client.api(
+        "POST",
+        "/api/preview",
+        Some(json!({"id": root_id, "content": source})),
+    );
+    assert_eq!(published.json()["references"][0]["available"], true);
+    assert_eq!(
+        published.json()["references"][0]["id"],
+        root_preview.json()["references"][0]["id"]
     );
 }
 

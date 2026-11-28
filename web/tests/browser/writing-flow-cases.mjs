@@ -124,21 +124,41 @@ test("link options edit destinations and distinguish unavailable notes without r
   await capture(page, "invalid-link-target", browserName);
   await expect(page.locator(".ProseMirror a").first()).toHaveAttribute("href", /^https:\/\/example.com\/?$/);
   await dialog.getByRole("textbox", { name: "Link target" }).fill("https://example.org/new");
-  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
-  await expect(page.locator(".ProseMirror a").first()).toHaveAttribute("href", "https://example.org/new");
-  await openLinkOptions(page, page.locator(".folio-wiki-link"));
-  await expect(dialog).toContainText("unavailable");
-  await expect(dialog.getByRole("button", { name: "Open", exact: true })).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "Create note", exact: true })).toBeVisible();
-  await expect(page.locator("#document-message")).not.toContainText("os error");
-  await page.setViewportSize({ width: 390, height: 680 });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await capture(page, "unavailable-note-actions", browserName);
-  await dialog.getByRole("button", { name: "Create note", exact: true }).click();
-  await expect(page.locator("#new-note-title")).toHaveValue("Future note");
-  await page.locator("#create-note").click();
-  await expect(page.locator("#document-title")).toHaveText("Future note");
-  expect(await fs.readFile(path.join(root, "Link-options.md"), "utf8")).toContain("https://example.org/new");
+  let releaseSave;
+  const saveGate = new Promise(resolve => { releaseSave = resolve; });
+  const saving = page.waitForRequest(request =>
+    request.method() === "PUT" && new URL(request.url()).pathname === "/api/document",
+  );
+  await page.route("**/api/document*", async route => {
+    if (route.request().method() !== "PUT") return route.continue();
+    const response = await route.fetch();
+    await saveGate;
+    await route.fulfill({ response });
+  });
+  try {
+    await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page.locator(".ProseMirror a").first()).toHaveAttribute("href", "https://example.org/new");
+    await openLinkOptions(page, page.locator(".folio-wiki-link"));
+    await expect(dialog).toContainText("unavailable");
+    await expect(dialog.getByRole("button", { name: "Open", exact: true })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Create note", exact: true })).toBeVisible();
+    await saving;
+    releaseSave();
+    await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
+    await expect(dialog).toContainText("unavailable");
+    await expect(dialog.getByRole("button", { name: "Create note", exact: true })).toBeVisible();
+    await expect(page.locator("#document-message")).not.toContainText("os error");
+    await page.setViewportSize({ width: 390, height: 680 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await capture(page, "unavailable-note-actions", browserName);
+    await dialog.getByRole("button", { name: "Create note", exact: true }).click();
+    await expect(page.locator("#new-note-title")).toHaveValue("Future note");
+    await page.locator("#create-note").click();
+    await expect(page.locator("#document-title")).toHaveText("Future note");
+    expect(await fs.readFile(path.join(root, "Link-options.md"), "utf8")).toContain("https://example.org/new");
+  } finally {
+    releaseSave();
+  }
 });
 
 test("table editing is undoable and contextual handles never shrink the writing viewport", async ({ page, browserName }) => {
