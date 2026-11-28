@@ -48,19 +48,8 @@ export function syncViewSelection(view: EditorView) {
 export function syncNativeFocus(view: EditorView) {
   // This public focus hook queues before ProseMirror's equally delayed focus repair.
   setTimeout(() => {
-    const trace = (window as Window & { folioNativeTrace?: unknown[] }).folioNativeTrace;
-    const capture = (phase: string) =>
-      trace?.push({
-        phase,
-        time: performance.now(),
-        model: [view.state.selection.anchor, view.state.selection.head],
-        focused: !view.isDestroyed && view.hasFocus(),
-        offset: view.dom.ownerDocument.getSelection()?.focusOffset,
-      });
-    capture("focus-sync-before");
     if (!view.isDestroyed && !view.composing && view.hasFocus() && view.state.selection instanceof TextSelection)
       syncViewSelection(view);
-    capture("focus-sync-after");
   }, 20);
   return false;
 }
