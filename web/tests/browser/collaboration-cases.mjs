@@ -434,7 +434,7 @@ test("an external disk edit reaches all shared editors and becomes their next sa
 
 test("collaborative large Source uses virtual editing and protects external disk changes", async ({ browser }) => {
   const content = "# Large shared\n\n" + "Paragraph with enough text for virtualization.\n".repeat(20_000);
-  const library = await collaborativeLibrary(browser, { content, source: true });
+  const library = await collaborativeLibrary(browser, { content, source: true, saveDelay: 10_000 });
   try {
     const [alice, bob] = library.pages;
     const virtual = (page) => page.locator(".virtual-source-editor .cm-content");
@@ -445,15 +445,22 @@ test("collaborative large Source uses virtual editing and protects external disk
     await virtual(bob).focus();
     await bob.keyboard.press(primaryModifier === "Meta" ? "Meta+ArrowUp" : "Control+Home");
     await bob.keyboard.insertText("Bob\n\n");
+    await bob.keyboard.press(primaryModifier === "Meta" ? "Meta+ArrowDown" : "Control+End");
+    await expect(virtual(bob)).toContainText("Alice 中文");
+    await bob.keyboard.press(`${primaryModifier}+s`);
     for (const page of library.pages) await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
     await expect.poll(() => fs.readFile(path.join(library.notes, "Shared.md"), "utf8"))
       .toBe(`Bob\n\n${content}Alice 中文\n`);
+    await virtual(alice).focus();
+    await alice.keyboard.insertText("Keep this draft");
+    await expect(virtual(bob)).toContainText("Keep this draft");
     await expect(async () => {
       await fs.writeFile(path.join(library.notes, "Shared.md"), "# Externally replaced\n");
     }).toPass({ timeout: 5000 });
-    await alice.keyboard.insertText("Keep this draft");
+    await alice.keyboard.press(`${primaryModifier}+s`);
     await expect(alice.locator("#collaboration-message")).toContainText("note changed elsewhere");
     await expect(bob.locator("#collaboration-message")).toContainText("note changed elsewhere");
+    for (const page of library.pages) await expect(virtual(page)).toContainText("Keep this draft");
     expect(await fs.readFile(path.join(library.notes, "Shared.md"), "utf8")).toBe("# Externally replaced\n");
   } finally { await library.close(); }
 });
