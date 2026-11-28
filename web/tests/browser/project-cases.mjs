@@ -275,8 +275,8 @@ test("project manager uses one lightweight dialog without nested frames or page 
       await page.screenshot({ path: test.info().outputPath(`${name}.png`), animations: "disabled" });
     };
 
-    const initialUrl = page.url();
     await expect(page.locator("#editor")).toHaveValue(/Alpha/);
+    const initialUrl = page.url();
     const initialSource = await page.locator("#editor").inputValue();
     await page.locator("#editor").evaluate(node => { window.editorBeforeProjects = node; });
     const firstFrame = await page.locator("#projects-open").evaluate(button => {
