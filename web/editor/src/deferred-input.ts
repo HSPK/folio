@@ -1,5 +1,6 @@
 import { TextSelection } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
+import { syncViewSelection } from "./cursor-coordinates.ts";
 
 // While a trusted input event is being handled, Chrome reports every caret change to its browser process
 // synchronously, and that report walks the whole editable document: about 16 ms per key in a 1 MB note.
@@ -14,6 +15,7 @@ function flush() {
   for (let action = queue.shift(); action; action = queue.shift()) action();
 }
 channel.port1.onmessage = flush;
+export { flush as flushDeferredInput };
 
 function later(view: EditorView, action: () => void) {
   if (!watched.has(view.dom)) {
@@ -36,7 +38,10 @@ function later(view: EditorView, action: () => void) {
     );
   }
   queue.push(() => {
-    if (!view.isDestroyed) action();
+    if (!view.isDestroyed) {
+      if (view.state.selection instanceof TextSelection) syncViewSelection(view);
+      action();
+    }
   });
   channel.port2.postMessage(0);
 }
@@ -72,8 +77,7 @@ function deleteBesideCaret(view: EditorView, backward: boolean) {
   if (!node) return;
   let size = node.nodeSize;
   if (node.isText && node.text) {
-    const graphemes = [...segmenter.segment(node.text)];
-    size = (backward ? graphemes.at(-1) : graphemes[0])?.segment.length ?? 1;
+    size = segmenter.segment(node.text).containing(backward ? node.text.length - 1 : 0)?.segment.length ?? 1;
   }
   const { from } = selection;
   view.dispatch(view.state.tr.delete(backward ? from - size : from, backward ? from : from + size).scrollIntoView());

@@ -77,6 +77,7 @@ fn previews_are_sanitized_and_resolve_links_for_unsaved_documents() {
     let workspace = Workspace::new();
     workspace.write("guides/new.md", "");
     workspace.write("new.md", "");
+    workspace.write("README.md", "# Home\n");
     let server = start(&workspace.root, 0).unwrap();
     let client = Client::new(&server);
     let nested_id = client.resource_id("guides/new.md", "document");
@@ -92,6 +93,13 @@ fn previews_are_sanitized_and_resolve_links_for_unsaved_documents() {
     assert!(html.contains("&lt;script&gt;"));
     assert!(!html.contains("<script>"));
     let references = body["references"].as_array().unwrap();
+    assert_eq!(
+        references
+            .iter()
+            .find(|item| item["source"] == "README.md")
+            .unwrap()["available"],
+        true
+    );
     let home = references
         .iter()
         .find(|item| item["source"] == "README.md")
@@ -142,6 +150,19 @@ fn previews_are_sanitized_and_resolve_links_for_unsaved_documents() {
     assert_ne!(
         root_preview.json()["references"][0]["id"],
         nested_preview.json()["references"][0]["id"]
+    );
+    assert_eq!(root_preview.json()["references"][0]["available"], false);
+    assert_eq!(nested_preview.json()["references"][0]["available"], false);
+    workspace.write("next.md", "# Ready\n");
+    let published = client.api(
+        "POST",
+        "/api/preview",
+        Some(json!({"id": root_id, "content": source})),
+    );
+    assert_eq!(published.json()["references"][0]["available"], true);
+    assert_eq!(
+        published.json()["references"][0]["id"],
+        root_preview.json()["references"][0]["id"]
     );
 }
 
@@ -280,64 +301,6 @@ fn invalid_and_oversized_documents_are_explicit_errors() {
             b"{ not json",
         )
         .error(400);
-}
-
-#[test]
-fn cached_images_follow_external_file_changes() {
-    let workspace = Workspace::new();
-    workspace.write("image.png", vec![0x11; 64 * 1024]);
-    let server = start(&workspace.root, 0).unwrap();
-    let client = Client::new(&server);
-    let cookie = client.session_cookie();
-    let image = client.resource_id("image.png", "asset");
-    let get = || {
-        client.request(
-            "GET",
-            &format!("/assets?id={image}"),
-            &[("Cookie", &cookie)],
-            b"",
-        )
-    };
-    assert_eq!(get().body, vec![0x11; 64 * 1024]);
-    assert_eq!(get().body, vec![0x11; 64 * 1024]);
-    workspace.write("image.png", vec![0x22; 64 * 1024 + 1]);
-    let changed = get();
-    assert_eq!(changed.body, vec![0x22; 64 * 1024 + 1]);
-    assert_eq!(changed.headers["cache-control"], "no-store");
-}
-
-#[test]
-fn cached_documents_follow_external_file_changes() {
-    let workspace = Workspace::new();
-    workspace.write(
-        "note.md",
-        "---\ntitle: Original\n---\n\n# Original\n\ncontent\n",
-    );
-    let server = start(&workspace.root, 0).unwrap();
-    let client = Client::new(&server);
-    let original = client.get_document("note.md");
-    assert_eq!(original.status, 200);
-    let original_version = original.json()["version"].clone();
-    assert_eq!(client.get_document("note.md").json()["title"], "Original");
-
-    workspace.write(
-        "note.md",
-        "---\ntitle: Changed\n---\n\n# Changed\n\nexternal content\n",
-    );
-    let changed = client.get_document("note.md");
-    assert_eq!(changed.status, 200);
-    assert_eq!(changed.json()["title"], "Changed");
-    assert_eq!(
-        changed.json()["content"],
-        "---\ntitle: Changed\n---\n\n# Changed\n\nexternal content\n"
-    );
-    assert!(
-        changed.json()["html"]
-            .as_str()
-            .unwrap()
-            .contains(">Changed</h1>")
-    );
-    assert_ne!(changed.json()["version"], original_version);
 }
 
 #[test]

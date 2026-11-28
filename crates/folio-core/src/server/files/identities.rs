@@ -10,6 +10,7 @@ use std::{collections::BTreeMap, sync::atomic::Ordering};
 #[derive(Clone, Debug, Serialize)]
 pub(in crate::server) struct Reference {
     pub source: String,
+    pub available: bool,
     #[serde(flatten)]
     pub resource: Resource,
 }
@@ -38,7 +39,7 @@ impl Root {
         &self,
         path: &str,
         image: bool,
-    ) -> Result<Option<(String, ResourceKind)>, ApiError> {
+    ) -> Result<Option<(String, ResourceKind, bool)>, ApiError> {
         if image && is_markdown(path) {
             return Ok(None);
         }
@@ -47,13 +48,13 @@ impl Root {
         } else {
             ResourceKind::Asset
         };
-        let canonical = match self.canonical_file_path(path) {
-            Ok(path) => path,
-            Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => path.into(),
+        let (canonical, available) = match self.canonical_file_path(path) {
+            Ok(path) => (path, true),
+            Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => (path.into(), false),
             Err(error) if matches!(error.status.as_u16(), 400 | 403) => return Ok(None),
             Err(error) => return Err(error),
         };
-        Ok(Some((canonical, kind)))
+        Ok(Some((canonical, kind, available)))
     }
 
     pub(in crate::server) fn rendered_document(
@@ -94,15 +95,16 @@ impl Root {
         let mut sources = Vec::new();
         let mut locations = Vec::new();
         for (source, image) in targets {
-            if let Some(location) = self.reference_location(&source, image)? {
-                sources.push(source);
-                locations.push(location);
+            if let Some((path, kind, available)) = self.reference_location(&source, image)? {
+                sources.push((source, available));
+                locations.push((path, kind));
             }
         }
         let resources = self.resource_store()?.identify_many(&locations)?;
         let references = sources
             .into_iter()
             .zip(resources)
+            .map(|((source, available), resource)| (source, (resource, available)))
             .collect::<BTreeMap<_, _>>();
         let mut failure = None;
         let html = markdown::render_with_urls(path, content, |url, image| {
@@ -123,7 +125,7 @@ impl Root {
                     return None;
                 }
             };
-            let resource = references.get(&source)?;
+            let (resource, _) = references.get(&source)?;
             if image && resource.kind != ResourceKind::Asset {
                 return None;
             }
@@ -142,7 +144,11 @@ impl Root {
             html,
             references
                 .into_iter()
-                .map(|(source, resource)| Reference { source, resource })
+                .map(|(source, (resource, available))| Reference {
+                    source,
+                    available,
+                    resource,
+                })
                 .collect(),
         ))
     }

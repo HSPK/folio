@@ -1,29 +1,21 @@
-#[path = "files/assets.rs"]
 mod assets;
-#[path = "files/attachments.rs"]
 mod attachments;
 pub(super) use attachments::{Attachment, media_file};
-#[path = "files/cache.rs"]
 mod cache;
-#[path = "files/documents.rs"]
 mod documents;
-#[path = "files/format.rs"]
 mod format;
-#[path = "files/identities.rs"]
 mod identities;
-#[path = "files/identity_store.rs"]
 mod identity_store;
-#[path = "files/paths.rs"]
+pub(in crate::server) mod panels;
 mod paths;
-#[path = "files/platform.rs"]
 mod platform;
-#[path = "files/recycle.rs"]
 mod recycle;
-#[path = "files/tree.rs"]
+pub(super) use recycle::{Inventory, RecycleMove};
 mod tree;
 
 pub(super) use documents::document_from_bytes;
-use format::preserve_format;
+pub(super) use format::validate_content;
+use format::{preserve_format, read_limited};
 pub(super) use identities::Reference;
 use paths::{ignored_directory, validate_directory_path};
 pub(super) use paths::{is_markdown, validate_document_path, validate_relative};
@@ -34,7 +26,7 @@ pub(super) use tree::{Tree, TreeFile};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, atomic::AtomicU64};
 use std::time::UNIX_EPOCH;
@@ -53,6 +45,7 @@ pub(super) struct Root {
     asset_cache: Mutex<assets::AssetCache>,
     document_cache: Mutex<documents::DocumentCache>,
     title_cache: RwLock<HashMap<String, tree::CachedTitle>>,
+    tree_identities: RwLock<Option<tree::CachedIdentities>>,
     resources: OnceLock<super::state_store::ProjectStore>,
     resource_epoch: AtomicU64,
     // On Windows, denying delete sharing on every ancestor prevents junction swaps.
@@ -61,6 +54,8 @@ pub(super) struct Root {
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Document {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -132,6 +127,7 @@ impl Root {
             asset_cache: Mutex::new(assets::AssetCache::default()),
             document_cache: Mutex::new(documents::DocumentCache::default()),
             title_cache: RwLock::new(HashMap::new()),
+            tree_identities: RwLock::new(None),
             resources: OnceLock::new(),
             resource_epoch: AtomicU64::new(u64::MAX),
             _ancestors: ancestors,
@@ -188,8 +184,23 @@ impl Root {
         check_active: impl Fn() -> Result<(), ApiError>,
         preserve: bool,
     ) -> Result<Document, ApiError> {
-        check_active()?;
         validate_document_path(path)?;
+        let bytes = self.replace_text(path, content, expected_version, check_active, preserve)?;
+        if let Ok(mut cache) = self.document_cache.lock() {
+            cache.remove_tree(path);
+        }
+        self.rendered_document(path, &bytes)
+    }
+
+    fn replace_text(
+        &self,
+        path: &str,
+        content: &str,
+        expected_version: &str,
+        check_active: impl Fn() -> Result<(), ApiError>,
+        preserve: bool,
+    ) -> Result<Vec<u8>, ApiError> {
+        check_active()?;
         validate_content(content.as_bytes())?;
         if expected_version.len() != 64
             || !expected_version
@@ -223,26 +234,21 @@ impl Root {
         check_active()?;
         let mut staged = StagedFile::write(&resolved.parent, &bytes, Some(&metadata))?;
 
-        // An editor may have replaced the directory entry while the staging file was written.
-        let mut latest = resolved
-            .parent
-            .open_regular(&resolved.name)
-            .map_err(deleted_conflict)?;
-        let latest_bytes = read_limited(&mut latest, MAX_DOCUMENT_BYTES, "Markdown files")
-            .map_err(deleted_conflict)?;
-        check_version(&latest_bytes, expected_version)?;
-        check_active()?;
-        // Windows replacement requires closing the destination read handles.
-        // The parent directory chain remains pinned throughout the rename.
-        drop(latest);
         drop(original);
-        staged.commit(&resolved.name, true)?;
+        staged.commit(&resolved.name, true, || {
+            check_active()?;
+            let mut latest = resolved
+                .parent
+                .open_regular(&resolved.name)
+                .map_err(deleted_conflict)?;
+            let latest_bytes = read_limited(&mut latest, MAX_DOCUMENT_BYTES, "Markdown files")
+                .map_err(deleted_conflict)?;
+            check_version(&latest_bytes, expected_version)?;
+            check_active()
+        })?;
         drop(staged);
         resolved.parent.sync()?;
-        if let Ok(mut cache) = self.document_cache.lock() {
-            cache.remove_tree(path);
-        }
-        self.rendered_document(path, &bytes)
+        Ok(bytes)
     }
 
     pub(super) fn create(
@@ -286,8 +292,7 @@ impl Root {
             }
         }
         let mut staged = StagedFile::write(&resolved.parent, content.as_bytes(), None)?;
-        check_active()?;
-        staged.commit(&resolved.name, false)?;
+        staged.commit(&resolved.name, false, check_active)?;
         drop(staged);
         resolved.parent.sync()?;
         if let Ok(mut cache) = self.document_cache.lock() {
@@ -305,7 +310,7 @@ impl Root {
     }
 
     pub(super) fn details(&self, path: &str) -> Result<EntryDetails, ApiError> {
-        validate_document_path(path)?;
+        validate_relative(path)?;
         let resolved = self.resolve(path)?;
         let entry_metadata = resolved
             .parent
@@ -323,12 +328,16 @@ impl Root {
         Ok(EntryDetails {
             path: path.to_owned(),
             name: path.rsplit('/').next().unwrap_or(path).to_owned(),
-            title: self.title_for(
-                path,
-                &resolved.parent,
-                &resolved.name,
-                entry_metadata.fingerprint(),
-            ),
+            title: is_markdown(path)
+                .then(|| {
+                    self.title_for(
+                        path,
+                        &resolved.parent,
+                        &resolved.name,
+                        entry_metadata.fingerprint(),
+                    )
+                })
+                .flatten(),
             size: metadata.len(),
             modified_unix_ms,
         })
@@ -357,8 +366,14 @@ impl Root {
             ));
         }
         let kind = if metadata.is_file() {
-            validate_document_path(path)?;
-            validate_document_path(destination)?;
+            if is_markdown(path) {
+                validate_document_path(destination)?;
+            } else if panels::kind(path).is_none()
+                || panels::kind(path) != panels::kind(destination)
+                || Path::new(path).extension() != Path::new(destination).extension()
+            {
+                return Err(ApiError::bad_request("Keep the file's original extension."));
+            }
             "file"
         } else if metadata.is_dir() {
             validate_directory_path(path)?;
@@ -420,7 +435,7 @@ impl Root {
             cache.remove_tree(path);
             cache.remove_tree(destination);
         }
-        let document = if kind == "file" {
+        let document = if kind == "file" && is_markdown(destination) {
             Some(self.document(destination)?)
         } else {
             None
@@ -430,8 +445,10 @@ impl Root {
                 store
                     .identify(
                         destination,
-                        if kind == "file" {
+                        if kind == "file" && is_markdown(destination) {
                             super::state_store::resources::ResourceKind::Document
+                        } else if kind == "file" {
+                            super::state_store::resources::ResourceKind::Asset
                         } else {
                             super::state_store::resources::ResourceKind::Directory
                         },
@@ -448,48 +465,6 @@ impl Root {
             document,
         })
     }
-}
-
-pub(super) fn validate_content(bytes: &[u8]) -> Result<(), ApiError> {
-    if bytes.len() > MAX_DOCUMENT_BYTES {
-        return Err(ApiError::too_large(
-            "Markdown documents cannot exceed 4 MiB.",
-        ));
-    }
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| ApiError::bad_request("The Markdown file is not valid UTF-8."))?;
-    if text
-        .chars()
-        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
-    {
-        return Err(ApiError::bad_request(
-            "Binary files cannot be edited as Markdown.",
-        ));
-    }
-    Ok(())
-}
-
-fn read_limited(file: &mut File, limit: usize, kind: &str) -> Result<Vec<u8>, ApiError> {
-    let metadata = file
-        .metadata()
-        .map_err(|error| ApiError::io("Could not inspect the file", error))?;
-    if metadata.len() > limit as u64 {
-        return Err(ApiError::too_large(format!(
-            "{kind} cannot exceed {} MiB.",
-            limit / 1024 / 1024
-        )));
-    }
-    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(limit));
-    file.take((limit + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|error| ApiError::io("Could not read the file", error))?;
-    if bytes.len() > limit {
-        return Err(ApiError::too_large(format!(
-            "{kind} cannot exceed {} MiB.",
-            limit / 1024 / 1024
-        )));
-    }
-    Ok(bytes)
 }
 
 fn version(bytes: &[u8]) -> String {
@@ -571,11 +546,34 @@ impl StagedFile {
         ))
     }
 
-    fn commit(&mut self, destination: &std::ffi::OsStr, replace: bool) -> Result<(), ApiError> {
-        let source_retained = self
-            .parent
-            .commit(&self.name, destination, replace)
-            .map_err(|error| ApiError::io("Could not atomically save the document", error))?;
+    fn commit(
+        &mut self,
+        destination: &std::ffi::OsStr,
+        replace: bool,
+        validate: impl Fn() -> Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
+        let mut attempt = 0;
+        let source_retained = loop {
+            validate()?;
+            match self.parent.commit(&self.name, destination, replace) {
+                Ok(retained) => break retained,
+                Err(error)
+                    if cfg!(windows)
+                        && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+                        && attempt < 4 =>
+                {
+                    // Windows scanners can briefly deny rename even with delete sharing.
+                    std::thread::sleep(std::time::Duration::from_millis(25 << attempt));
+                    attempt += 1;
+                }
+                Err(error) => {
+                    return Err(ApiError::io(
+                        "Could not atomically save the document",
+                        error,
+                    ));
+                }
+            }
+        };
         // A no-clobber Unix publication links the staged inode into place. Keep
         // ownership of the staging name until Drop unlinks it, even after success.
         self.cleanup_needed = source_retained;
@@ -596,5 +594,4 @@ impl Drop for StagedFile {
 }
 
 #[cfg(test)]
-#[path = "files/tests.rs"]
 mod tests;

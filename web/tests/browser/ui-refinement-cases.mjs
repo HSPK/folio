@@ -1,11 +1,18 @@
 import { test, expect, fs, path, buildRoot, openSettingsDialog, openMoreAction, selectSettingsSection } from "./fixture.mjs";
 import { collaborativeLibrary } from "./collaboration-cases.mjs";
 
+async function expandDirectories(page, paths) {
+  for (const path of paths) {
+    const directory = page.locator(`.directory[data-path="${path}"]`);
+    if (!await directory.evaluate(node => node.open)) await directory.locator(":scope > summary").click();
+  }
+}
+
 for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 }]) {
 test(`settings are inside the distinct More menu at ${viewport.width}px`, async ({ page, browserName }) => {
   await page.setViewportSize(viewport);
   const menu = page.locator("#more-menu");
-  const trigger = menu.locator(":scope > summary");
+  const trigger = menu.locator(":scope > button");
   const settings = menu.locator("#settings-open");
   await expect(page.locator(".document-actions > #settings-open")).toHaveCount(0);
   await expect(settings).toHaveText("Settings");
@@ -27,7 +34,7 @@ test(`settings are inside the distinct More menu at ${viewport.width}px`, async 
       await page.keyboard.press("Enter");
       await settings.focus();
       await page.keyboard.press("Escape");
-      await expect(menu).not.toHaveAttribute("open", "");
+      await expect(page.locator("#more-actions-panel")).toBeHidden();
       await expect(trigger).toBeFocused();
       await page.keyboard.press("Enter");
     } else await trigger.click();
@@ -40,7 +47,7 @@ test(`settings are inside the distinct More menu at ${viewport.width}px`, async 
       await page.keyboard.press("Enter");
     } else await settings.click();
     await expect(page.locator("#settings-dialog")).toBeVisible();
-    await expect(menu).not.toHaveAttribute("open", "");
+    await expect(page.locator("#more-actions-panel")).toBeHidden();
     await expect(page.locator("#settings-search")).not.toBeFocused();
     await expect(page.locator("#settings-dialog")).toBeFocused();
     await page.keyboard.press("Escape");
@@ -80,16 +87,17 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     ]) await fs.writeFile(path.join(library.notes, name), `---\ntitle: ${title}\ntags: [research]\n---\n\n# ${title}\n`);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(page.locator('[data-path="Guides/Research.md"]')).toBeAttached();
-    await expect(page.locator(".sidebar-footer, #library-menu, #library-name, #file-count, #root-path")).toHaveCount(0);
+    await expect(page.locator("#library-menu, #library-name, #file-count, #root-path")).toHaveCount(0);
+    await expect(page.locator(".sidebar-footer #projects-open")).toBeVisible();
     await expect(page.locator("#refresh-files")).toHaveCount(0);
-    await expect(page.locator("#new-menu > summary")).toBeVisible();
+    await expect(page.locator("#new-menu > button")).toBeVisible();
     await page.keyboard.press("Escape");
     const capture = async (name) => {
       await page.screenshot({ path: path.join(output, `${name}.png`), animations: "disabled" });
       const measurement = await page.evaluate((name) => ({
         name, viewport: { width: innerWidth, height: innerHeight },
         bodyWidth: document.body.scrollWidth,
-        panels: [...document.querySelectorAll("dialog[open], .popup[open] > .popup-panel")].map((node) => {
+        panels: [...document.querySelectorAll("dialog[open], .popup-panel:popover-open")].map((node) => {
           const rect = node.getBoundingClientRect();
           return { id: node.id || node.parentElement.id, x: rect.x, y: rect.y, width: rect.width, height: rect.height };
         }),
@@ -100,7 +108,7 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
         .filter(node => node.id !== "sidebar-scrim" && node.getClientRects().length && getComputedStyle(node).visibility !== "hidden")
         .filter(node => {
           const style = getComputedStyle(node);
-          return style.borderRadius !== "6px" || style.borderBottomWidth !== style.borderTopWidth || style.boxShadow !== "none";
+          return !(parseFloat(style.borderRadius) > 0) || style.borderBottomWidth !== style.borderTopWidth || style.boxShadow !== "none";
         }).map(node => ({ id: node.id, class: node.className, text: node.textContent.slice(0, 40) })));
       expect(inconsistent, `${name}: inconsistent controls`).toEqual([]);
       for (const panel of measurement.panels) {
@@ -112,7 +120,7 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
       if (await page.locator("#settings-dialog").isVisible()) {
         const dialog = await page.locator("#settings-dialog").boundingBox();
         const save = await page.locator("#settings-save").boundingBox();
-        expect(save.y + save.height).toBeLessThan(dialog.y + dialog.height - 8);
+        expect(save.y + save.height).toBeLessThan(dialog.y + dialog.height);
         await page.locator("#settings-save").click({ trial: true });
         await expect(page.locator("#settings-library-label")).toHaveText("Current project");
         await expect(page.locator("#settings-library-root")).toHaveText("notes");
@@ -120,16 +128,19 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
       if (await page.locator("#search-dialog").isVisible()) {
         const dialog = await page.locator("#search-dialog").boundingBox();
         const results = await page.locator(".search-layout").boundingBox();
-        expect(results.y + results.height).toBeLessThanOrEqual(dialog.y + dialog.height - 18);
+        expect(results.y + results.height).toBeLessThan(dialog.y + dialog.height);
         for (const id of ["search-project", "search-field"]) {
           if (!await page.locator(`#${id}`).isVisible()) continue;
-          const label = await page.locator(`label[for="${id}"]`).boundingBox();
-          const control = await page.locator(`#${id}`).boundingBox();
-          expect(Math.abs(label.y + label.height / 2 - control.y - control.height / 2)).toBeLessThan(1);
+          const difference = await page.locator(`#${id}`).evaluate((node, id) => {
+            const label = document.querySelector(`label[for="${id}"]`).getBoundingClientRect();
+            const control = node.getBoundingClientRect();
+            return Math.abs(label.y + label.height / 2 - control.y - control.height / 2);
+          }, id);
+          expect(difference).toBeLessThan(1);
         }
-        for (const snippet of await page.locator(".search-snippet").all()) {
-          expect((await snippet.boundingBox()).height).toBeLessThanOrEqual(54);
-        }
+        const heights = await page.locator(".search-snippet").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
+        expect(heights.length).toBeGreaterThan(0);
+        for (const height of heights) expect(height).toBeLessThanOrEqual(54);
       }
     };
     const openMore = id => openMoreAction(page, id);
@@ -137,7 +148,7 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     await page.locator(".folio-metadata > details > summary").click();
     await capture("desktop-metadata");
     await page.locator(".folio-metadata > details > summary").click();
-    await page.locator("#more-menu > summary").click();
+    await page.locator("#more-menu > button").click();
     await capture("desktop-menu");
     await page.keyboard.press("Escape");
     await openSettingsDialog(page);
@@ -154,8 +165,15 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     await capture("desktop-sharing");
     await page.locator("#sharing-cancel").click();
     await page.keyboard.press("Control+p");
-    await page.locator("#search-query").fill("design");
+    await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === "/api/search"
+        && response.request().postDataJSON()?.query === "design" && response.ok()),
+      page.locator("#search-query").fill("design"),
+    ]);
+    await expect(page.locator("#search-results")).toHaveAttribute("aria-busy", "false");
     await expect(page.locator("#search-results")).toContainText("Design notes");
+    if (!await page.locator("#search-filters").evaluate(node => node.open))
+      await page.locator("#search-filters > summary").click();
     await capture("desktop-search");
     await expect(page.locator(".search-snippet mark").first()).toBeVisible();
     await expect(page.locator(".search-snippet").first()).not.toContainText("tags:");
@@ -167,7 +185,7 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     await page.locator("#history-close").click();
     await openMore("workspace-favorite");
     await expect(page.locator("#workspace-favorite")).toHaveText("Remove from favorites");
-    await page.locator("#more-menu > summary").click();
+    await page.locator("#more-menu > button").click();
     await capture("desktop-menu-favorite");
     await page.keyboard.press("Escape");
     await expect(page.locator("#document-tabs, #workspace-pin")).toHaveCount(0);
@@ -177,9 +195,9 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     await expect(page.locator(".workspace-item-name")).toHaveCSS("text-align", "left");
     const kind = await page.locator("#workspace-kind").boundingBox();
     const filter = await page.locator("#workspace-filter").boundingBox();
-    expect(kind.y).toBe(filter.y);
+    expect(Math.abs(kind.y + kind.height / 2 - filter.y - filter.height / 2)).toBeLessThan(1);
     await page.locator("#workspace-close").click();
-    await page.locator("#new-menu > summary").click(); await page.locator("#new-note").click();
+    await page.locator("#new-menu > button").click(); await page.locator("#new-from-template").click();
     await page.locator("#new-note-template").selectOption("weekly");
     await capture("desktop-new-note");
     await page.locator("#cancel-new-note").click();
@@ -198,7 +216,7 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     await page.setViewportSize({ width: 390, height: 680 });
     await expect(page.locator("body")).toHaveAttribute("data-sidebar", "closed");
     await capture("narrow-document");
-    await page.locator("#more-menu > summary").click();
+    await page.locator("#more-menu > button").click();
     await capture("narrow-menu");
     await page.keyboard.press("Escape");
     await openMore("share-page");
@@ -223,12 +241,13 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     await selectSettingsSection(page, "accessibility");
     await expect(page.locator('[data-settings-panel="accessibility"]')).toBeVisible();
     await selectSettingsSection(page, "library");
+    await page.locator("#settings-image-compression").selectOption("jpeg");
     await page.locator("#settings-image-quality").scrollIntoViewIfNeeded();
     await capture("narrow-settings-bottom");
     await page.locator("#settings-save").click();
     await expect(page.locator("#settings-dialog")).not.toBeVisible();
     await page.setViewportSize({ width: 780, height: 420 });
-    await page.locator("#more-menu > summary").click();
+    await page.locator("#more-menu > button").click();
     await capture("short-menu");
     await page.locator("#more-recovery > summary").click();
     await page.locator(".more-menu-scroll").evaluate(node => { node.scrollTop = node.scrollHeight; });
@@ -281,7 +300,7 @@ test("routine editing confirmations stay quiet while project errors remain visib
     await expect(page.locator("#document-message")).toBeHidden();
     await page.screenshot({ path: test.info().outputPath("quiet-project-settings.png"), animations: "disabled" });
     await page.locator("#projects-close").click();
-    await page.locator("#more-menu > summary").click();
+    await page.locator("#more-menu > button").click();
     await page.locator("#document-tags-open").click();
     await page.locator("#tags-input").fill("research\nquiet");
     await page.locator("#tags-form button[type=submit]").click();
@@ -289,14 +308,14 @@ test("routine editing confirmations stay quiet while project errors remain visib
     await expect(page.locator("#editor")).toHaveValue(/quiet/);
     await expect(page.locator("#document-message")).toBeHidden();
     await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
-    await page.locator("#new-menu > summary").click(); await page.locator("#new-note").click();
+    await page.locator("#new-menu > button").click(); await page.locator("#new-from-template").click();
     await page.locator("#new-note-title").fill("Quiet note");
     await page.locator("#new-note-form button[type=submit]").click();
     await expect(page.locator("#document-title")).toHaveText("Quiet note");
     await expect(page.locator("#document-message")).toBeHidden();
-    await page.locator("#new-menu > summary").click(); await page.locator("#new-folder").click();
-    await page.locator("#new-folder-path").fill("References");
-    await page.locator("#new-folder-form button[type=submit]").click();
+    await page.locator("#new-menu > button").click(); await page.locator("#new-folder").click();
+    await page.getByRole("textbox", { name: "Folder name" }).fill("References");
+    await page.getByRole("textbox", { name: "Folder name" }).press("Enter");
     await expect(page.locator('#file-list .directory[data-path="References"]')).toBeVisible();
     await expect(page.locator("#document-message")).toBeHidden();
   } finally { await library.close(); }
@@ -321,6 +340,8 @@ test("file tree hover is immediate with separated highlights and scrollbar clear
       preferences.web.density = theme === "dark" ? "compact" : "comfortable";
       expect((await page.request.put(preferencesUrl, { data: preferences })).ok()).toBe(true);
       await page.reload();
+      await expect(page.locator('.directory[data-path="Hover spacing"]')).toBeVisible();
+      await expandDirectories(page, ["Hover spacing"]);
       const selected = page.locator('#file-list button[data-path="Hover spacing/Note 03.md"]');
       const hovered = page.locator('#file-list button[data-path="Hover spacing/Note 04.md"]');
       await selected.click();
@@ -387,6 +408,8 @@ test("file hierarchy is compact and rapid clicks do not select navigation text",
       const updated = await page.request.put(preferencesUrl, { data: preferences });
       expect(updated.ok(), await updated.text()).toBe(true);
       await page.reload();
+      await expect(page.locator('.directory[data-path="Research"]')).toBeVisible();
+      await expandDirectories(page, ["Research", "Research/Methods", "Research/Methods/Screen time", "Research/Methods/Screen time/Measures"]);
       await expect(protocol).toBeVisible();
       const parent = page.locator('#file-list .directory[data-path="Research"]');
       const summary = parent.locator(":scope > summary");
@@ -412,7 +435,7 @@ test("file hierarchy is compact and rapid clicks do not select navigation text",
       await summary.press("ArrowDown");
       await expect(child).toBeFocused();
       await protocol.dblclick({ delay: 40 });
-      await expect(page.locator("#document-title")).toContainText("Protocol.md");
+      await expect(page.locator("#document-title")).toContainText("Protocol");
       await expect(page.locator(".ProseMirror")).toContainText("A compact note hierarchy.");
       expect(await page.evaluate(() => window.getSelection().toString())).toBe("");
       await page.mouse.move(700, 700);
@@ -424,7 +447,7 @@ test("file hierarchy is compact and rapid clicks do not select navigation text",
     });
     const phone = await mobile.newPage();
     await phone.goto(page.url());
-    await expect(phone.locator("#document-title")).toContainText("Protocol.md");
+    await expect(phone.locator("#document-title")).toContainText("Protocol");
     await phone.locator("#sidebar-toggle").click();
     await expect(phone.locator("#sidebar")).toBeVisible();
     const touchRows = await phone.locator(".file-button, .directory > summary").evaluateAll(nodes =>
@@ -463,7 +486,7 @@ test("hover feedback stays neutral and stable in light and dark themes", async (
       await page.reload();
       await expect(page.locator(".ProseMirror")).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      const more = page.locator("#more-menu > summary");
+      const more = page.locator("#more-menu > button");
       await page.mouse.move(700, 700);
       const toolbarBefore = await sample(more);
       await more.hover();

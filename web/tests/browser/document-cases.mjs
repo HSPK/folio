@@ -1,4 +1,23 @@
-import { test, expect, fs, path, root, buildRoot, initialText, chooseView, reloadDocument, openFixture, metadataField, confirmDialog, primaryModifier } from "./fixture.mjs";
+import { test, expect, fs, path, root, buildRoot, initialText, chooseView, reloadDocument, openFixture, metadataField, confirmDialog, primaryModifier, documentEndShortcut } from "./fixture.mjs";
+
+test("opening uses the metadata title instead of the nested markdown path", async ({ page }) => {
+  await fs.mkdir(path.join(root, "Opening titles"), { recursive: true });
+  await fs.writeFile(path.join(root, "Opening titles", "physical.v2.markdown"), "---\ntitle: Reading list\n---\n\n# Body\n");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const row = page.locator('button[data-path="Opening titles/physical.v2.markdown"]');
+  await expect(row).toHaveText("Reading list");
+  const folder = page.locator('details.directory[data-path="Opening titles"]');
+  await expect(folder).toHaveJSProperty("open", false);
+  await folder.locator(":scope > summary").click();
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route(/\/api\/document\?/, async route => { await hold; await route.continue(); });
+  try {
+    await row.click();
+    await expect(page.locator("#loading-message")).toHaveText("Opening “Reading list”…");
+  } finally { release(); }
+  await expect(page).toHaveTitle("Reading list — Folio");
+});
 
 test("opens a rendered editable page without changing the Markdown", async ({ page, browserName }) => {
   const errors = [];
@@ -9,6 +28,8 @@ test("opens a rendered editable page without changing the Markdown", async ({ pa
   await expect(heading).toBeVisible();
   await expect(editor.locator("table")).toBeVisible();
   await expect(editor.locator("pre")).toContainText("fn main()");
+  expect(await page.evaluate(() => performance.getEntriesByType("resource").map(r => new URL(r.name).pathname)
+    .filter(p => p === "/formula.mjs" || p.startsWith("/math-fonts/")))).toEqual([]);
   const task = editor.locator("li").filter({ hasText: /A task/ });
   const checkbox = task.locator('input[type="checkbox"]');
   await expect(task).toContainText("A task");
@@ -73,12 +94,12 @@ test("source changes switch to inline editing and auto-save after one second idl
   await chooseView(page, "editor");
   const content = "# Changed in source\n\nA **bold** paragraph.\n";
   await page.locator("#editor").fill(content);
-  await chooseView(page, "rich");
-  await page.locator("#more-menu > summary").focus();
-  await expect(page.getByRole("heading", { name: "Changed in source", exact: true })).toBeVisible();
-  await expect(page.locator(".ProseMirror")).toContainText("A bold paragraph.");
   await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "dirty");
   expect(await fs.readFile(path.join(root, "README.md"), "utf8")).toBe(initialText);
+  await chooseView(page, "rich");
+  await page.locator("#more-menu > button").focus();
+  await expect(page.getByRole("heading", { name: "Changed in source", exact: true })).toBeVisible();
+  await expect(page.locator(".ProseMirror")).toContainText("A bold paragraph.");
   await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
   expect(await fs.readFile(path.join(root, "README.md"), "utf8")).toBe(content);
   await expect(page.locator("#document-message")).toBeHidden();
@@ -92,7 +113,7 @@ test("large Source documents use the virtual editor and save exact Unicode text"
   await chooseView(page, "editor");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.locator('[data-path="Virtual-source.md"]').click();
-  await expect(page.locator("#document-title")).toHaveText("Virtual-source.md");
+  await expect(page.locator("#document-title")).toHaveText("Virtual-source");
   await expect(page.locator("#editor")).toBeHidden();
   const editor = page.locator(".virtual-source-editor .cm-content");
   await expect(editor).toBeVisible();
@@ -101,7 +122,7 @@ test("large Source documents use the virtual editor and save exact Unicode text"
   }
   await expect(editor).toHaveAttribute("aria-label", "Markdown source");
   await editor.focus();
-  await page.keyboard.press(primaryModifier === "Meta" ? "Meta+ArrowDown" : "Control+End");
+  await page.keyboard.press(documentEndShortcut);
   await page.keyboard.insertText("Written virtually 中文");
   await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "dirty");
   await page.keyboard.press(`${primaryModifier}+z`);
@@ -205,20 +226,100 @@ test("Read links retain internal and external navigation behavior", async ({ pag
   }
 });
 
+test("external disk edits follow Live, Source and Read without reopening the note", async ({ page }) => {
+  const name = "Agent sync.md";
+  const file = path.join(root, name);
+  await openFixture(page, name, "First\n\nCaret here\n");
+  const url = page.url();
+  await fs.writeFile(file + ".tmp", "Second\n\nCaret here\n");
+  await fs.rename(file + ".tmp", file);
+  await expect(page.locator(".ProseMirror")).toContainText("Second");
+  await chooseView(page, "editor");
+  const source = page.locator("#editor");
+  await source.focus();
+  await source.evaluate(node => node.setSelectionRange(9, 9));
+  await fs.writeFile(file, "Longer second\n\nCaret here\n");
+  await expect(source).toHaveValue("Longer second\n\nCaret here\n");
+  expect(await source.evaluate(node => node.selectionStart)).toBe(16);
+  await expect(source).toBeFocused();
+  await source.press(documentEndShortcut);
+  await page.keyboard.insertText("Local word");
+  await expect.poll(() => fs.readFile(file, "utf8")).toContain("Local word");
+  await fs.writeFile(file, "From agent again\n\nCaret here\nLocal word");
+  await expect(source).toHaveValue("From agent again\n\nCaret here\nLocal word");
+  await source.press(`${primaryModifier}+z`);
+  await expect(source).toHaveValue("From agent again\n\nCaret here\n");
+  await source.press(`${primaryModifier}+s`);
+  await expect.poll(() => fs.readFile(file, "utf8")).toBe("From agent again\n\nCaret here\n");
+  await chooseView(page, "preview");
+  await fs.writeFile(file, "# Reading an external change\n");
+  await expect(page.locator("#preview")).toContainText("Reading an external change");
+  await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
+  expect(page.url()).toBe(url);
+});
+
+test("a delayed disk read cannot overwrite newer local input", async ({ page }) => {
+  await chooseView(page, "editor");
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  let captured;
+  const received = new Promise(resolve => { captured = resolve; });
+  const file = path.join(root, "README.md");
+  await page.route(/\/api\/document\?.*&render=source$/, async route => {
+    const reply = await route.fetch();
+    if ((await reply.json()).content !== "# From agent\n") return route.fulfill({response: reply});
+    captured();
+    await hold;
+    await route.fulfill({response: reply}).catch(() => {});
+  });
+  await fs.writeFile(file, "# From agent\n");
+  await received;
+  await page.locator("#editor").fill("# Local input\n");
+  release();
+  await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "conflict");
+  await expect(page.locator("#editor")).toHaveValue("# Local input\n");
+  expect(await fs.readFile(file, "utf8")).toBe("# From agent\n");
+});
+
+test("switching notes cancels an outstanding disk update", async ({ page }) => {
+  let captured, release;
+  const read = new Promise(resolve => { captured = resolve; });
+  const hold = new Promise(resolve => { release = resolve; });
+  await page.route(/\/api\/document\?.*&render=source$/, async route => {
+    const response = await route.fetch();
+    captured();
+    await hold;
+    await route.fulfill({ response }).catch(() => {});
+  }, {times: 1});
+  await fs.writeFile(path.join(root, "README.md"), "# Old note updated\n");
+  await read;
+  await page.locator("#file-list").getByRole("button", {name: "Second.md", exact: true}).click();
+  await expect(page.locator(".ProseMirror")).toContainText("Another note");
+  release();
+  await expect(page.locator("#document-title")).toHaveText("Second");
+});
+
 test("external changes cause a conflict without losing editor text", async ({ page }) => {
   await chooseView(page, "editor");
   await page.locator("#editor").fill("# My unsaved work\n");
   await fs.writeFile(path.join(root, "README.md"), "# Changed elsewhere\n");
   await page.keyboard.press("Control+s");
   await expect(page.locator("#conflict-message")).toBeVisible();
-  await expect(page.locator("#dirty-indicator")).toBeVisible();
+  await expect(page.locator("#dirty-indicator")).toBeHidden();
   await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "conflict");
-  await expect(page.locator("#document-title")).toHaveText("README.md *");
+  await expect(page.locator("#document-title")).toHaveText("README *");
   await expect(page.locator("#editor")).toHaveValue("# My unsaved work\n");
   expect(await fs.readFile(path.join(root, "README.md"), "utf8")).toBe("# Changed elsewhere\n");
-  await reloadDocument(page);
+  await page.getByRole("button", {name: "Copy my edits"}).click();
+  await expect(page.locator("#conflict-copy")).toHaveText("Copied");
+  await page.getByRole("button", { name: "Use latest", exact: true }).click();
+  await expect(page.getByRole("button", {name: "Keep editing"})).toBeFocused();
   await confirmDialog(page, { accept: false });
   await expect(page.locator("#editor")).toHaveValue("# My unsaved work\n");
+  await page.getByRole("button", { name: "Use latest", exact: true }).click();
+  await confirmDialog(page);
+  await expect(page.locator("#editor")).toHaveValue("# Changed elsewhere\n");
+  await expect(page.locator(".document-conflict")).toBeHidden();
 });
 
 test("cancelled navigation after a save failure retains unsaved text", async ({ page }) => {
@@ -228,7 +329,7 @@ test("cancelled navigation after a save failure retains unsaved text", async ({ 
   await page.locator("#editor").fill("# Keep me\n");
   await page.locator("#file-list").getByRole("button", { name: "Second.md", exact: true }).click();
   await confirmDialog(page, { accept: false });
-  await expect(page.locator("#document-title")).toHaveText("README.md *");
+  await expect(page.locator("#document-title")).toHaveText("README *");
   await expect(page.locator("#editor")).toHaveValue("# Keep me\n");
 });
 
@@ -260,7 +361,7 @@ test("a completed save does not erase typing that happened during the request", 
 
 test("raw HTML remains inert and editable without executing", async ({ page }) => {
   await page.locator("#file-list").getByRole("button", { name: "Unsupported.md", exact: true }).click();
-  await expect(page.locator("#document-title")).toHaveText("Unsupported.md");
+  await expect(page.locator("#document-title")).toHaveText("Unsupported");
   await expect(page.locator("#rich-warning")).toBeHidden();
   await expect(page.locator("#document-panes")).toHaveAttribute("data-view", "rich");
   await expect(page.locator('.ProseMirror [data-type="html"]')).toContainText("<div>");
@@ -270,7 +371,7 @@ test("raw HTML remains inert and editable without executing", async ({ page }) =
 });
 
 test("creating a note never overwrites an existing file", async ({ page }) => {
-  await page.locator("#new-menu > summary").click(); await page.locator("#new-note").click();
+  await page.locator("#new-menu > button").click(); await page.locator("#new-from-template").click();
   await page.locator("#new-note-title").fill("Second");
   await page.locator("#create-note").click();
   await expect(page.locator("#new-note-error")).toBeVisible();
@@ -298,20 +399,31 @@ test("metadata titles and folder actions support rename and drag moves", async (
   await expect(page.locator('button[data-path="Guides/intro.md"]')).toHaveText("Getting started");
 
   await guides.hover();
-  await guides.getByRole("button", { name: "New folder in Handbook" }).click();
-  await page.locator("#new-folder-path").fill("Guides/Child");
-  await page.locator("#create-folder").click();
+  await guides.getByRole("button", { name: "Add in Handbook" }).click();
+  await page.getByRole("menuitem", { name: "New folder" }).click();
+  const folderName = page.getByRole("textbox", { name: "Folder name" });
+  await expect(folderName).toBeFocused();
+  expect(await fs.readdir(path.join(root, "Guides"))).not.toContain("New folder");
+  await folderName.fill("Child");
+  await folderName.press("Enter");
   await expect(page.locator('details.directory[data-path="Guides/Child"] > summary')).toBeVisible();
 
-  await guides.hover();
-  await guides.getByRole("button", { name: "New note in Handbook" }).click();
-  await page.locator("#new-note-title").fill("Draft");
-  await expect(page.locator("#new-note-hint")).toHaveText("File: Guides/Draft.md");
-  await page.locator("#create-note").click();
-  await expect(page.locator("#document-title")).toHaveText("Draft");
-  await expect(page).toHaveTitle("Draft — Folio");
+  await page.locator('button[data-path="Guides/intro.md"]').hover();
+  await page.getByRole("button", { name: "Add in Getting started" }).click();
+  await page.getByRole("menuitem", { name: "New note" }).click();
+  const fileName = page.getByRole("textbox", { name: "File name" });
+  await expect(fileName).toBeFocused();
+  expect(await fs.readdir(path.join(root, "Guides"))).not.toContain("Untitled.md");
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await fileName.fill("intro.md");
+  await fileName.press("Enter");
+  await expect(fileName).toHaveAttribute("aria-invalid", "true");
+  await fileName.fill("Draft");
+  await fileName.press("Enter");
 
   const draft = page.locator('button[data-path="Guides/Draft.md"]');
+  await expect(draft).toBeFocused();
+  await draft.click();
   await draft.click({ button: "right" });
   await page.locator("#file-details").click();
   await expect(page.locator("#details-path")).toHaveText("Guides/Draft.md");
@@ -319,18 +431,27 @@ test("metadata titles and folder actions support rename and drag moves", async (
 
   await draft.click({ button: "right" });
   await page.locator("#file-rename").click();
-  await page.locator("#rename-path").fill("Renamed.md");
-  await page.locator("#confirm-rename").click();
-  await expect(page.locator("#rename-dialog")).toBeHidden();
+  await expect(fileName).toBeFocused();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await fileName.fill("Renamed");
+  await fileName.press("Enter");
   const renamed = page.locator('button[data-path="Guides/Renamed.md"]');
   await expect(renamed).toBeVisible();
-  await expect(page.locator("#document-title")).toHaveText("Draft");
+  await expect(page.locator("#document-title")).toContainText("Renamed");
   expect(await fs.stat(path.join(root, "Guides", "Renamed.md"))).toBeTruthy();
 
   const child = page.locator('details.directory[data-path="Guides/Child"] > summary');
-  await renamed.dragTo(child);
+  const restingFill = await child.evaluate(node => getComputedStyle(node).backgroundColor);
+  await renamed.hover();
+  await page.mouse.down();
+  await child.hover();
+  await child.hover(); // Browsers may need a second movement to dispatch dragover.
+  await expect(child.locator("..")).toHaveAttribute("data-drop-target", "true");
+  await expect(child).not.toHaveCSS("background-color", restingFill);
+  await expect(child).toHaveCSS("box-shadow", "none");
+  await page.mouse.up();
   await expect(page.locator('button[data-path="Guides/Child/Renamed.md"]')).toBeVisible();
-  await expect(page.locator("#document-title")).toHaveText("Draft");
+  await expect(page.locator("#document-title")).toContainText("Renamed");
   expect(await fs.stat(path.join(root, "Guides", "Child", "Renamed.md"))).toBeTruthy();
 
   await page.locator('button[data-path="Guides/intro.md"]').click();
@@ -390,177 +511,4 @@ test("the sidebar can hide and outline navigation does not change the note", asy
   await page.keyboard.press("Control+/");
   await expect(page.locator(".ProseMirror")).toBeVisible();
   await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
-});
-
-test("MkDocs metadata is separate from the formatted body and remains exact after a body edit", async ({ page, browserName }) => {
-  const header = "\uFEFF---\r\n# Keep this comment\n"
-    + "title: 'Metadata title'\r\ndescription: >-\n  A folded description.\r\n"
-    + "tags: [one, two]\ncustom:\r\n  keep: true\r\n...\n\r\n";
-  const source = `${header}# Real heading\n\nA **bold** paragraph.\r\n`;
-  await openFixture(page, "Metadata.md", source, "Metadata title");
-  const live = page.locator(".ProseMirror");
-  await expect(live.locator("h1")).toHaveText("Real heading");
-  await expect(live).not.toContainText("Metadata title");
-  await expect(live.locator("hr")).toHaveCount(0);
-  await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
-  await expect(page.locator(".folio-metadata-caption")).toHaveText("Properties");
-  await expect(page.locator(".folio-property-preview")).toHaveText("#one #two");
-  await expect(page.locator(".folio-metadata-source")).toBeHidden();
-  await page.locator("#outline-tab").click();
-  await expect(page.locator("#outline-list")).toHaveText("Real heading");
-  // Playwright's WebKit screenshot hook injects a nonce-free stylesheet.
-  if (browserName !== "webkit") await page.screenshot({ path: path.join(buildRoot, "metadata-frontmatter.png"), caret: "initial" });
-  await live.locator("h1").click();
-  await page.keyboard.press("End");
-  await page.keyboard.insertText(" updated");
-  await expect(live.locator("h1")).toHaveText("Real heading updated");
-  await page.keyboard.press(`${primaryModifier}+s`);
-  await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
-  expect((await fs.readFile(path.join(root, "Metadata.md"), "utf8")).startsWith(header)).toBeTruthy();
-  const field = await metadataField(page);
-  await expect(field).toHaveValue("Metadata title");
-  await expect(page.locator(".folio-metadata textarea")).toHaveCount(0);
-  if (browserName !== "webkit") await page.screenshot({ path: path.join(buildRoot, "metadata-frontmatter-expanded.png"), caret: "initial" });
-  await chooseView(page, "preview");
-  await expect(page.locator("#preview h1")).toHaveText("Real heading updated");
-  await expect(page.locator("#preview")).not.toContainText("Metadata title");
-});
-
-test("editing YAML alone preserves the complete body's original spelling and newlines", async ({ page }) => {
-  const source = "---\r\ntitle: 'Metadata title'\n# Preserved\n"
-    + "tags:\r\n  - one\r\n  - two\n---\r\n\r\n"
-    + "# Real heading\n\nKeep _this spelling_.\r\n\r\nAnother paragraph.\n";
-  await openFixture(page, "Header-only.md", source, "Metadata title");
-  const field = await metadataField(page);
-  await field.fill((await field.inputValue()).replace("Metadata title", "Renamed title"));
-  await expect(page.locator("#document-title")).toHaveText("Renamed title *");
-  await expect(page).toHaveTitle("Renamed title * — Folio");
-  await expect(page.locator(".ProseMirror h1")).toHaveText("Real heading");
-  await page.keyboard.press("Control+s");
-  await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
-  await expect(page.locator('button[data-path="Header-only.md"]')).toHaveText("Renamed title");
-  expect(await fs.readFile(path.join(root, "Header-only.md"), "utf8"))
-    .toBe(source.replace("Metadata title", "Renamed title"));
-});
-
-test("body undo does not discard a metadata edit", async ({ page }) => {
-  const source = "---\ntitle: 'Original title'\n---\n\n# Body\n\nText.\n";
-  await openFixture(page, "Metadata-undo.md", source, "Original title");
-  const field = await metadataField(page);
-  await field.fill((await field.inputValue()).replace("Original title", "Changed title"));
-  await page.locator(".ProseMirror h1").click();
-  await page.keyboard.press("End");
-  await page.keyboard.insertText(" addition");
-  await expect(page.locator(".ProseMirror h1")).toHaveText("Body addition");
-  await page.keyboard.press(`${primaryModifier}+z`);
-  await expect(page.locator(".ProseMirror h1")).toHaveText("Body");
-  await page.keyboard.press(`${primaryModifier}+s`);
-  await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
-  expect(await fs.readFile(path.join(root, "Metadata-undo.md"), "utf8"))
-    .toBe(source.replace("Original title", "Changed title"));
-});
-
-test("invalid YAML is reported without hiding the body or discarding source", async ({ page, browserName }) => {
-  const header = "---\ntitle: [unfinished\n---\n\n";
-  await openFixture(page, "Invalid-metadata.md", `${header}# Body\n\nText.\n`);
-  const field = await metadataField(page);
-  await expect(field).toBeDisabled();
-  await expect(page.locator(".status-notices #metadata-message")).toBeVisible();
-  await expect(page.locator("#metadata-message")).toContainText("Invalid YAML");
-  await expect(page.locator("#metadata-message")).toContainText("Source mode");
-  await expect(page.locator(".ProseMirror h1")).toHaveText("Body");
-  await expect(page.locator("#document-panes")).toHaveAttribute("data-view", "rich");
-  expect((await fs.readFile(path.join(root, "Invalid-metadata.md"), "utf8")).startsWith(header)).toBeTruthy();
-  if (browserName !== "webkit") await page.screenshot({ path: path.join(buildRoot, "metadata-validation.png") });
-});
-
-test("math, empty table cells and list headings open safely in Live mode", async ({ page }) => {
-  const source = "---\ntitle: 技术笔记\n---\n\n"
-    + "# Techniques\n\n$$L(x)=x^2$$\n\n$$L(x)=x^2$$\n\n## 实验观察\n"
-    + "- First item with $\\Vert f(o_g)-o_s\\Vert$\n"
-    + "- Second item with $\\Vert f(o_g)-o_s\\Vert$\n"
-    + "Evaluation\n- Down stream tasks\n\t- \n"
-    + "Train Metrics\n- Reconstruction\n\n"
-    + "| Model | L1 | L2 |\n| --- | --- | --- |\n| Test |  |  |\n";
-  await openFixture(page, "Technical.md", source, "技术笔记");
-  await expect(page.locator("#rich-warning")).toBeHidden();
-  const editor = page.locator(".ProseMirror[contenteditable=true]");
-  await expect(editor).toBeVisible();
-  await expect(editor.locator('[data-type="math_block"]')).toHaveCount(2);
-  await expect(editor.locator('[data-type="math_block"] .katex')).toHaveCount(2);
-  await expect(editor.locator('[data-type="math_inline"]')).toHaveCount(2);
-  await expect(editor.locator('[data-type="math_inline"] .katex')).toHaveCount(2);
-  const inlineMath = editor.locator('[data-type="math_inline"]').first();
-  await inlineMath.locator(".folio-math-output").click();
-  const inlineSource = inlineMath.getByLabel("Inline TeX source");
-  await expect(inlineSource).toBeVisible();
-  await inlineSource.fill("x^3 + y");
-  await expect(inlineMath.locator("annotation")).toHaveText("x^3 + y");
-  await expect(inlineMath).toHaveAttribute("data-value", "x^3 + y");
-  await page.keyboard.press(`${primaryModifier}+z`);
-  await expect(inlineMath).toHaveAttribute("data-value", "\\Vert f(o_g)-o_s\\Vert");
-  await expect(inlineMath.locator("annotation")).toHaveText("\\Vert f(o_g)-o_s\\Vert");
-  await page.keyboard.press(`${primaryModifier}+Shift+z`);
-  await expect(inlineMath).toHaveAttribute("data-value", "x^3 + y");
-  await expect(inlineMath.locator("annotation")).toHaveText("x^3 + y");
-  const blockMath = editor.locator('[data-type="math_block"]').first();
-  await blockMath.locator(".folio-math-output").click();
-  const blockSource = blockMath.getByLabel("Display TeX source");
-  await expect(blockSource).toBeVisible();
-  await blockSource.fill("L(x)=x^3");
-  await expect(blockMath.locator("annotation")).toHaveText("L(x)=x^3");
-  await expect(blockMath).toHaveAttribute("data-value", "L(x)=x^3");
-  await editor.locator("h1").click();
-  await page.keyboard.press("End");
-  await page.keyboard.insertText(" updated");
-  await chooseView(page, "editor");
-  await expect(page.locator("#editor")).not.toHaveValue(/<br \/>/);
-  await expect(page.locator("#editor")).toHaveValue(/\$x\^3 \+ y\$/);
-  await expect(page.locator("#editor")).toHaveValue(/\$\$\s*L\(x\)=x\^3\s*\$\$/);
-});
-
-test("empty and marked formulas support direct editing and composition", async ({ page, browserName }) => {
-  test.skip(browserName !== "chromium", "Native IME injection requires Chromium CDP.");
-  const source = "# Formula edges\n\n**Before $x$ after**\n\nEmpty inline: $ $\n\n$$$$\n\nEnd.\n";
-  await openFixture(page, "Formula-edges.md", source);
-  const editor = page.locator(".ProseMirror[contenteditable=true]");
-  await expect(editor.locator("strong [data-type=math_inline]")).toHaveCount(1);
-  const inlineMath = editor.locator('[data-type="math_inline"]').nth(1);
-  await inlineMath.locator(".folio-math-output").click();
-  await inlineMath.getByLabel("Inline TeX source").fill("y");
-  await expect(inlineMath.locator("annotation")).toHaveText("y");
-  await editor.locator("h1").click();
-  await expect(inlineMath).not.toHaveClass(/is-editing/);
-  await expect(inlineMath.getByLabel("Inline TeX source")).toBeHidden();
-
-  const blockMath = editor.locator('[data-type="math_block"]');
-  await blockMath.locator(".folio-math-output").click();
-  const blockSource = blockMath.getByLabel("Display TeX source");
-  await blockSource.fill("变量");
-  const cdp = await page.context().newCDPSession(page);
-  await blockSource.press("End");
-  await cdp.send("Input.imeSetComposition", {
-    text: "测试", selectionStart: 2, selectionEnd: 2,
-  });
-  await cdp.send("Input.insertText", { text: "测试" });
-  await expect(blockMath.locator("annotation")).toHaveText("变量测试");
-  await chooseView(page, "editor");
-  await expect(page.locator("#editor")).toHaveValue(/\*\*Before \$x\$ after\*\*/);
-  await expect(page.locator("#editor")).toHaveValue(/Empty inline: \$y\$/);
-  await expect(page.locator("#editor")).toHaveValue(/\$\$\s*变量测试\s*\$\$/);
-});
-
-test("list and table edits retain their rendered structures", async ({ page }) => {
-  const live = page.locator(".ProseMirror");
-  await live.locator("li p").first().click();
-  await page.keyboard.press("End");
-  await page.keyboard.insertText(" updated");
-  await expect(live.locator("li")).toContainText("A task updated");
-  await live.locator("td").first().click();
-  await page.keyboard.press("End");
-  await page.keyboard.insertText(" edited");
-  await expect(live.locator("td").first()).toHaveText("Folio edited");
-  await expect(live.locator("table")).toBeVisible();
-  await expect(page.locator("#editor")).toBeHidden();
-  await expect(page.locator("#document-panes")).toHaveAttribute("data-view", "rich");
 });

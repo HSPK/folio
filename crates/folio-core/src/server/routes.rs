@@ -1,3 +1,7 @@
+mod assets;
+pub(super) use assets::StartPagePolicy;
+use assets::*;
+
 use std::sync::Arc;
 
 use axum::{
@@ -6,12 +10,14 @@ use axum::{
         DefaultBodyLimit, Extension, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::appearance::Appearance;
 
@@ -24,6 +30,18 @@ pub(super) fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/share", get(index))
+        .route("/s/{id}", get(index))
+        .route("/n/{id}", get(index))
+        .route("/p/{id}", get(index))
+        .route(
+            "/mermaid-renderer.html",
+            get(|| async {
+                embedded(
+                    "text/html; charset=utf-8",
+                    include_bytes!("../../../../web/public/mermaid-renderer.html"),
+                )
+            }),
+        )
         .route("/favicon.ico", get(app_icon))
         .route("/icon.svg", get(vector_icon))
         .route("/app.mjs", get(app_script))
@@ -33,6 +51,9 @@ pub(super) fn router(state: Arc<AppState>) -> Router {
         .route("/styles.css", get(styles))
         .route("/workspace.css", get(workspace_styles))
         .route("/editor.bundle.mjs", get(editor_script))
+        .route("/formula.mjs", get(formula_script))
+        .route("/code-syntax.mjs", get(code_syntax))
+        .route("/math-fonts/{name}", get(math_font))
         .route("/editor.bundle.css", get(editor_styles))
         .route("/editor-helpers.mjs", get(editor_helpers))
         .route("/THIRD-PARTY-LICENSES.txt", get(editor_licenses))
@@ -67,6 +88,7 @@ pub(super) fn router(state: Arc<AppState>) -> Router {
             get(super::permissions::document).put(save_document),
         )
         .route("/api/public/preview", post(preview))
+        .route("/api/public/panel-file", get(files::panels::open))
         .route("/api/public/resource", get(super::resources::get))
         .route(
             "/api/public/resources/resolve",
@@ -89,6 +111,16 @@ pub(super) fn router(state: Arc<AppState>) -> Router {
             get(preferences::get).put(preferences::put),
         )
         .route("/api/tree", get(tree))
+        .route(
+            "/api/panel-file",
+            get(files::panels::open)
+                .put(files::panels::save)
+                .post(files::panels::actions::duplicate),
+        )
+        .route(
+            "/api/file-properties",
+            get(files::panels::actions::properties).put(files::panels::actions::save_properties),
+        )
         .route("/api/search", post(super::search::search))
         .route(
             "/api/workspace",
@@ -113,10 +145,16 @@ pub(super) fn router(state: Arc<AppState>) -> Router {
                 .delete(super::history::trash_document),
         )
         .route("/api/directory", post(create_directory))
-        .route("/api/entry", get(entry_details).patch(move_entry))
+        .route(
+            "/api/entry",
+            get(entry_details)
+                .patch(move_entry)
+                .delete(super::recycle::delete),
+        )
         .route("/api/preview", post(preview))
         .route("/api/images", post(super::images::upload))
         .route("/assets", get(super::resources::asset))
+        .route("/assets/pdf", get(files::panels::native_pdf))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(MAX_JSON_BYTES))
@@ -125,100 +163,6 @@ pub(super) fn router(state: Arc<AppState>) -> Router {
             security::guard,
         ))
         .with_state(state)
-}
-
-async fn index(State(state): State<Arc<AppState>>) -> Response {
-    let page = include_str!("../../../../web/public/index.html")
-        .replace("__STYLE_NONCE__", &state.style_nonce);
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response()
-}
-
-async fn workspace_styles() -> Response {
-    embedded(
-        "text/css; charset=utf-8",
-        include_bytes!("../../../../web/public/workspace.css"),
-    )
-}
-
-async fn workspace_model() -> Response {
-    embedded(
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../../web/public/workspace-model.mjs"),
-    )
-}
-
-async fn app_script() -> Response {
-    embedded(
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../../web/public/app.mjs"),
-    )
-}
-
-async fn input_latency_script() -> Response {
-    embedded(
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../../web/public/input-latency.mjs"),
-    )
-}
-
-async fn model_script() -> Response {
-    embedded(
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../../web/public/model.mjs"),
-    )
-}
-
-async fn styles() -> Response {
-    embedded(
-        "text/css; charset=utf-8",
-        include_bytes!("../../../../web/public/styles.css"),
-    )
-}
-
-async fn editor_script() -> Response {
-    embedded(
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../../web/public/editor.bundle.mjs"),
-    )
-}
-
-async fn editor_styles() -> Response {
-    embedded(
-        "text/css; charset=utf-8",
-        include_bytes!("../../../../web/public/editor.bundle.css"),
-    )
-}
-
-async fn editor_helpers() -> Response {
-    embedded(
-        "text/javascript; charset=utf-8",
-        include_bytes!("../../../../web/public/editor-helpers.mjs"),
-    )
-}
-
-async fn editor_licenses() -> Response {
-    embedded(
-        "text/plain; charset=utf-8",
-        include_bytes!("../../../../web/public/THIRD-PARTY-LICENSES.txt"),
-    )
-}
-
-async fn app_icon() -> Response {
-    embedded(
-        "image/x-icon",
-        include_bytes!("../../../../Shared/Resources/Folio.ico"),
-    )
-}
-
-async fn vector_icon() -> Response {
-    embedded(
-        "image/svg+xml",
-        include_bytes!("../../../../Shared/Resources/FolioIcon.svg"),
-    )
-}
-
-fn embedded(content_type: &'static str, bytes: &'static [u8]) -> Response {
-    ([(header::CONTENT_TYPE, content_type)], bytes).into_response()
 }
 
 #[derive(Serialize)]
@@ -235,7 +179,7 @@ async fn session(Extension(state): Extension<Arc<AppState>>) -> Result<Response,
             .as_ref()
             .map(|a| a.id.clone())
             .unwrap_or_else(|| state.root.path().to_string_lossy().into_owned()),
-        port: state.port,
+        port: state.shared.port,
         project: state
             .access
             .as_ref()
@@ -243,12 +187,12 @@ async fn session(Extension(state): Extension<Arc<AppState>>) -> Result<Response,
             .transpose()?,
     })
     .into_response();
-    if state.user_auth.is_some() {
+    if state.shared.user_auth.is_some() {
         return Ok(response);
     }
     let cookie = format!(
         "{}={}; Path=/assets; HttpOnly; SameSite=Strict",
-        state.cookie_name, state.token
+        state.shared.cookie_name, state.shared.token
     );
     match HeaderValue::from_str(&cookie) {
         Ok(cookie) => {
@@ -264,17 +208,33 @@ async fn session(Extension(state): Extension<Arc<AppState>>) -> Result<Response,
 async fn tree(
     Extension(state): Extension<Arc<AppState>>,
     Extension(work): Extension<Arc<Work>>,
-) -> Result<Json<files::Tree>, ApiError> {
-    blocking(state, work, |state, _| match &state.access {
-        Some(access) => access.tree(),
-        None => state.root.tree(),
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    blocking(state, work, move |state, _| {
+        // Compare only after scanning and filtering with this request's current permissions.
+        let tree = match &state.access {
+            Some(access) => access.tree()?,
+            None => state.root.tree()?,
+        };
+        let bytes = serde_json::to_vec(&tree)
+            .map_err(|_| ApiError::internal("Could not encode the file list."))?;
+        let tag = format!("\"{:x}\"", Sha256::digest(&bytes));
+        let mut response = if not_modified(&headers, &tag) {
+            StatusCode::NOT_MODIFIED.into_response()
+        } else {
+            ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+        };
+        response
+            .headers_mut()
+            .insert(header::ETAG, HeaderValue::from_str(&tag).unwrap());
+        Ok(response)
     })
     .await
-    .map(Json)
 }
 
 async fn appearance(State(state): State<Arc<AppState>>) -> Result<Json<Appearance>, ApiError> {
     state
+        .shared
         .appearance
         .read()
         .map(|appearance| Json(appearance.clone()))
@@ -352,10 +312,10 @@ async fn save_document(
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NewDocument {
-    path: String,
-    content: String,
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
+enum NewDocument {
+    Content { path: String, content: String },
+    Duplicate { path: String, duplicate_of: String },
 }
 
 async fn create_document(
@@ -365,15 +325,22 @@ async fn create_document(
 ) -> Result<(StatusCode, Json<files::Document>), ApiError> {
     let Json(body) = body.map_err(json_error)?;
     blocking(state, work, move |state, work| {
-        state.authorize(None, true)?;
-        state.authorize(Some(&body.path), true)?;
         let _save = state
             .saves
             .lock()
             .map_err(|_| ApiError::internal("The document save lock was poisoned."))?;
-        let saved = state
-            .root
-            .create(&body.path, &body.content, || work.check())?;
+        let path = match &body {
+            NewDocument::Content { path, .. } | NewDocument::Duplicate { path, .. } => path,
+        };
+        state.authorize(None, true)?;
+        state.authorize(Some(path), true)?;
+        let content = match &body {
+            NewDocument::Content { content, .. } => std::borrow::Cow::Borrowed(content.as_str()),
+            NewDocument::Duplicate { duplicate_of, .. } => {
+                state.duplicate_source(duplicate_of)?.into()
+            }
+        };
+        let saved = state.root.create(path, &content, || work.check())?;
         Ok(state.record_saved(saved, state.actor(), "create"))
     })
     .await
@@ -427,7 +394,13 @@ async fn entry_details(
 ) -> Result<Json<files::EntryDetails>, ApiError> {
     let Query(query) = query.map_err(query_error)?;
     blocking(state, work, move |state, _| {
-        let path = state.document_path(&query.id)?;
+        let resource = state.root.resource_store()?.resource(&query.id, false)?;
+        let path = resource.path;
+        if resource.kind == super::state_store::resources::ResourceKind::Asset {
+            files::panels::access(state, &path, false)?;
+        } else {
+            files::validate_document_path(&path)?;
+        }
         state.authorize(Some(&path), false)?;
         state.root.details(&path)
     })
@@ -531,12 +504,18 @@ where
     T: Send + 'static,
     F: FnOnce(&AppState, &Work) -> Result<T, ApiError> + Send + 'static,
 {
-    let permit = state.workers.clone().acquire_owned().await.map_err(|_| {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The document worker is busy. Please try again.",
-        )
-    })?;
+    let permit = state
+        .shared
+        .workers
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The document worker is busy. Please try again.",
+            )
+        })?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         work.check()?;

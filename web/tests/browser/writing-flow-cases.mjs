@@ -21,16 +21,19 @@ test("view switching preserves source selections and the reading position after 
   await expect.poll(() => page.evaluate(() => document.getSelection().anchorNode?.textContent)).toContain("Paragraph 45");
   await capture(page, "retained-live-position", browserName);
   await chooseView(page, "preview");
+  await expect(page.locator("#preview p").filter({ hasText: /^Paragraph 45:/ })).toContainText(" inserted");
   await expect(page.locator("#preview p").filter({ hasText: /^Paragraph 45:/ })).toBeInViewport();
-  await page.locator("#preview p").filter({ hasText: /^Paragraph 55:/ }).evaluate(node => {
-    const root = document.getElementById("preview");
+  await page.locator("#preview").evaluate(root => {
+    const node = [...root.querySelectorAll("p")].find(node => node.textContent.startsWith("Paragraph 55:"));
     root.scrollTop += node.getBoundingClientRect().top - root.getBoundingClientRect().top - 25;
   });
   await chooseView(page, "editor");
-  expect(await page.locator("#editor").evaluate(node => node.value.slice(node.selectionStart, node.selectionStart + 20))).toContain("Paragraph 55");
+  await expect(page.locator("#editor")).toBeFocused();
+  await expect.poll(() => page.locator("#editor").evaluate(node =>
+    node.value.slice(node.selectionStart, node.selectionStart + 20))).toContain("Paragraph 55");
 });
 
-test("file menus keep keyboard navigation on the selected object and unchanged rename is disabled", async ({ page, browserName }) => {
+test("file menus rename the target inline without changing its display title", async ({ page, browserName }) => {
   await openFixture(page, "Named.md", "---\ntitle: Display title\n---\n\n# Body\n", "Display title");
   const file = page.locator('[data-path="Named.md"]');
   await file.click({ button: "right" });
@@ -39,19 +42,28 @@ test("file menus keep keyboard navigation on the selected object and unchanged r
   await expect(page.locator("#file-rename")).toBeFocused();
   await capture(page, "file-menu-target-focus", browserName);
   await page.keyboard.press("Enter");
-  await expect(page.locator("#rename-title")).toHaveText("Rename file");
-  await expect(page.locator("#rename-hint")).toContainText("not the title");
-  await expect(page.locator("#confirm-rename")).toBeDisabled();
-  await page.locator("#rename-path").fill("Other-name.md");
-  await expect(page.locator("#confirm-rename")).toBeEnabled();
+  const name = page.locator("#file-list").getByRole("textbox", { name: "File name" });
+  await expect(name).toBeFocused();
+  await expect(name).toHaveValue("Named");
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await name.fill("README");
+  await name.press("Enter");
+  await expect(name).toHaveAttribute("aria-invalid", "true");
+  await name.fill("Other-name");
   await capture(page, "explicit-file-rename", browserName);
-  await page.locator("#confirm-rename").click();
+  await name.press("Enter");
   await expect(page.locator('[data-path="Other-name.md"]')).toHaveText("Display title");
   await fs.mkdir(path.join(root, "A folder"));
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.locator('summary[data-entry-path="A folder"]').click({ button: "right" });
   await expect(page.locator("#file-rename")).toBeFocused();
   await page.keyboard.press("Escape");
+  await expect(page.locator('summary[data-entry-path="A folder"]')).toBeFocused();
+  await page.locator('summary[data-entry-path="A folder"]').click({ button: "right" });
+  await page.locator("#file-rename").click();
+  const folder = page.getByRole("textbox", { name: "Folder name" });
+  await folder.fill("Canceled");
+  await folder.press("Escape");
   await expect(page.locator('summary[data-entry-path="A folder"]')).toBeFocused();
 });
 
@@ -112,21 +124,41 @@ test("link options edit destinations and distinguish unavailable notes without r
   await capture(page, "invalid-link-target", browserName);
   await expect(page.locator(".ProseMirror a").first()).toHaveAttribute("href", /^https:\/\/example.com\/?$/);
   await dialog.getByRole("textbox", { name: "Link target" }).fill("https://example.org/new");
-  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
-  await expect(page.locator(".ProseMirror a").first()).toHaveAttribute("href", "https://example.org/new");
-  await openLinkOptions(page, page.locator(".folio-wiki-link"));
-  await expect(dialog).toContainText("unavailable");
-  await expect(dialog.getByRole("button", { name: "Open", exact: true })).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "Create note", exact: true })).toBeVisible();
-  await expect(page.locator("#document-message")).not.toContainText("os error");
-  await page.setViewportSize({ width: 390, height: 680 });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await capture(page, "unavailable-note-actions", browserName);
-  await dialog.getByRole("button", { name: "Create note", exact: true }).click();
-  await expect(page.locator("#new-note-title")).toHaveValue("Future note");
-  await page.locator("#create-note").click();
-  await expect(page.locator("#document-title")).toHaveText("Future note");
-  expect(await fs.readFile(path.join(root, "Link-options.md"), "utf8")).toContain("https://example.org/new");
+  let releaseSave;
+  const saveGate = new Promise(resolve => { releaseSave = resolve; });
+  const saving = page.waitForRequest(request =>
+    request.method() === "PUT" && new URL(request.url()).pathname === "/api/document",
+  );
+  await page.route("**/api/document*", async route => {
+    if (route.request().method() !== "PUT") return route.continue();
+    const response = await route.fetch();
+    await saveGate;
+    await route.fulfill({ response });
+  });
+  try {
+    await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect(page.locator(".ProseMirror a").first()).toHaveAttribute("href", "https://example.org/new");
+    await openLinkOptions(page, page.locator(".folio-wiki-link"));
+    await expect(dialog).toContainText("unavailable");
+    await expect(dialog.getByRole("button", { name: "Open", exact: true })).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Create note", exact: true })).toBeVisible();
+    await saving;
+    releaseSave();
+    await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
+    await expect(dialog).toContainText("unavailable");
+    await expect(dialog.getByRole("button", { name: "Create note", exact: true })).toBeVisible();
+    await expect(page.locator("#document-message")).not.toContainText("os error");
+    await page.setViewportSize({ width: 390, height: 680 });
+    await page.emulateMedia({ colorScheme: "dark" });
+    await capture(page, "unavailable-note-actions", browserName);
+    await dialog.getByRole("button", { name: "Create note", exact: true }).click();
+    await expect(page.locator("#new-note-title")).toHaveValue("Future note");
+    await page.locator("#create-note").click();
+    await expect(page.locator("#document-title")).toHaveText("Future note");
+    expect(await fs.readFile(path.join(root, "Link-options.md"), "utf8")).toContain("https://example.org/new");
+  } finally {
+    releaseSave();
+  }
 });
 
 test("table editing is undoable and contextual handles never shrink the writing viewport", async ({ page, browserName }) => {

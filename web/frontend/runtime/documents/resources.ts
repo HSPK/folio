@@ -2,11 +2,11 @@ import { projectModel } from "../../state/projects";
 import { authenticationSession } from "../../state/authentication";
 import { documentSession } from "../../state/document";
 import { decodedResource } from "../../api/contracts";
-import { isResourceId, normalizeNotePath } from "@folio/model";
+import { isResourceId, normalizeNotePath, rememberPageCode, compactPageUrl, expandedPageUrl } from "@folio/model";
 import { notePathFromTitle } from "@folio/workspace-model";
 import { shell } from "../../state/shell";
 import type { DocumentPermissions, ResourceEntry, ResourceKind } from "../../types/domain";
-import { requireValue } from "../../types/elements";
+import { element, requireValue } from "../../types/elements";
 import { isRecord } from "../../types/guards";
 import { api } from "../core/api";
 import { appState } from "../core/bootstrap";
@@ -14,7 +14,7 @@ import { ApiError, documentNotice } from "../core/dom";
 import { openNewNote, refreshNewNoteHint } from "../navigation/files";
 
 import { projectCanCreate } from "../projects/permissions";
-import { publicState } from "../sharing/public";
+import { publicShareUrl, publicState } from "../sharing/public";
 import { refreshPreviewLinks } from "./preview";
 import { validatedDocumentPermissions } from "../../api/contracts";
 export { validatedDocumentPermissions } from "../../api/contracts";
@@ -63,6 +63,7 @@ export function rememberResource(
 ) {
   if (!isRecord(value) || !isResourceId(value.id) || typeof value.path !== "string") return;
   const resourceKind = value.kind === "file" ? "document" : (value.kind ?? kind);
+  if (!publicState.publicView && resourceKind === "document") rememberPageCode("n", value.id, value.code);
   if (resourceKind !== "document" && resourceKind !== "directory" && resourceKind !== "asset") {
     throw new ApiError("Unknown resource kind");
   }
@@ -93,6 +94,7 @@ export function rememberResources(payload: unknown, project: string): void {
   }
   for (const reference of Array.isArray(payload.references) ? payload.references : []) {
     if (!isRecord(reference)) continue;
+    if (reference.available === false) continue;
     const referenceProject = typeof reference.project === "string" ? reference.project : project;
     changed = rememberResource(reference, referenceProject) || changed;
     if (typeof reference.source === "string") {
@@ -110,12 +112,21 @@ export function rememberResources(payload: unknown, project: string): void {
       ...(Array.isArray(payload.workspace.recent) ? payload.workspace.recent : []),
     ]) {
       changed =
-        rememberResource(note, isRecord(note) && typeof note.project === "string" ? note.project : project) || changed;
+        rememberResource(
+          note,
+          isRecord(note) && typeof note.project === "string" ? note.project : project,
+          isRecord(note) && typeof note.path === "string" && !/\.(md|markdown)$/i.test(note.path)
+            ? "asset"
+            : "document",
+        ) || changed;
     }
   }
   if (payload?.document && typeof payload.document === "object")
     changed = rememberResource(payload.document, project) || changed;
-  if (changed && resourceState.refreshFrame === null)
+  if (changed) scheduleLinkRefresh();
+}
+function scheduleLinkRefresh(): void {
+  if (resourceState.refreshFrame === null)
     resourceState.refreshFrame = requestAnimationFrame(() => {
       resourceState.refreshFrame = null;
       appState.inlineEditor.refreshLinks?.();
@@ -123,6 +134,7 @@ export function rememberResources(payload: unknown, project: string): void {
     });
 }
 export function requestResourceLink(path: string, kind: ResourceKind): void {
+  if (documentSession.current && !documentSession.resourceId) return;
   const owner = applicationSignal();
   const project = documentSession.current?.project ?? projectModel.active?.id ?? "local";
   const key = resourceState.resourceLocation(project, path);
@@ -136,17 +148,14 @@ export function requestResourceLink(path: string, kind: ResourceKind): void {
   })
     .then((resource) => {
       resourceState.resourceLocations.set(key, resource);
-      if (current === documentSession.id) {
-        appState.inlineEditor.refreshLinks?.();
-        refreshPreviewLinks();
-      }
+      if (current === documentSession.id) scheduleLinkRefresh();
     })
     .catch((cause: unknown) => {
       if (owner.aborted) return;
       const error = errorContext(cause);
       resourceState.unavailableResourceLinks.set(key, error.status);
       if (current === documentSession.id) {
-        appState.inlineEditor.refreshLinks?.();
+        scheduleLinkRefresh();
         if (![403, 404].includes(error.status)) documentNotice(`Link load failed: ${error.message}`, "warning");
       }
     })
@@ -154,7 +163,7 @@ export function requestResourceLink(path: string, kind: ResourceKind): void {
       if (!owner.aborted) resourceState.resolvingResourceLinks.delete(key);
     });
 }
-export function linkedNotePath(value: string) {
+function linkedNotePath(value: string) {
   if (!value?.startsWith("/") || value.startsWith("//")) return null;
   try {
     return decodeURIComponent(new URL(value, window.location.href).pathname.slice(1));
@@ -193,7 +202,7 @@ export async function openLinkedNote(value: string): Promise<void> {
   const parts = requireValue(path).split("/");
   const title = requireValue(parts.pop()).replace(/\.md$/i, "");
   if (!(await openNewNote(parts.join("/")))) return;
-  appState.ui.newTitle.value = title;
+  element("new-note-title").value = title;
   refreshNewNoteHint();
 }
 export async function documentResource(value: string | null, signal?: AbortSignal) {
@@ -213,7 +222,7 @@ export async function documentResource(value: string | null, signal?: AbortSigna
     decode: decodedResource,
     method: "POST",
     signal,
-    body: { path: value, kind: "document", document: documentSession.current?.id ?? null },
+    body: { path: value, kind: "document", document: documentSession.resourceId },
   });
 }
 export function currentResourceId(path: string, kind = "document") {
@@ -223,4 +232,64 @@ export function currentResourceId(path: string, kind = "document") {
   );
   if (!resource || resource.kind !== kind) throw new ApiError("Resource unavailable");
   return resource.id;
+}
+export async function entryResourceId(path: string, kind: "file" | "directory" = "file") {
+  const type = kind === "directory" ? "directory" : /\.(md|markdown)$/i.test(path) ? "document" : "asset";
+  if (type !== "asset") return currentResourceId(path, type);
+  const resource = await api("/api/resources/resolve", {
+    decode: decodedResource,
+    method: "POST",
+    body: { path, kind: type },
+    signal: authenticationSession.scope.signal,
+  });
+  rememberResource(resource);
+  return resource.id;
+}
+
+export function projectUrl(
+  value: string | null | undefined,
+  documentPath: string | undefined = documentSession.current?.path,
+) {
+  if (!value || !value.startsWith("/")) return value ?? null;
+  const url = expandedPageUrl(new URL(value, window.location.href));
+  const project = documentSession.current?.project ?? projectModel.active?.id ?? "local";
+  const asset = url.pathname === "/assets" && isResourceId(url.searchParams.get("id"));
+  const document = url.pathname === "/" && isResourceId(url.searchParams.get("document"));
+  if (!asset && !document) {
+    const path = decodeURIComponent(url.pathname.slice(1));
+    const resource = resourceState.resourceLocations.get(resourceState.resourceLocation(project, path));
+    if (!resource) {
+      requestResourceLink(path, /\.(md|markdown)$/i.test(path) ? "document" : "asset");
+      return null;
+    }
+    url.search = "";
+    if (resource.kind === "document") {
+      url.pathname = "/";
+      url.searchParams.set("document", resource.id);
+    } else if (resource.kind === "asset") {
+      url.pathname = "/assets";
+      url.searchParams.set("id", resource.id);
+    } else return null;
+  }
+  const context =
+    resourceState.resourceLocations.get(resourceState.resourceLocation(project, documentPath ?? ""))?.id ??
+    documentSession.resourceId;
+  if (publicState.publicView) {
+    if (url.pathname === "/assets") {
+      url.pathname = "/api/public/assets";
+      url.searchParams.set("share", requireValue(publicState.publicToken, "Public link identity"));
+      if (context) url.searchParams.set("document", context);
+    } else if (url.pathname === "/") {
+      if (url.searchParams.get("document") !== documentSession.current?.id) return null;
+      const shared = new URL(publicShareUrl(publicState.publicToken));
+      return shared.pathname + url.hash;
+    }
+    return url.pathname + url.search + url.hash;
+  }
+  if (projectModel.active && (url.pathname === "/assets" || url.pathname === "/")) {
+    url.searchParams.set("project", project);
+  }
+  if (url.pathname === "/assets" && context) url.searchParams.set("document", context);
+  const target = url.pathname === "/" ? compactPageUrl(url) : url;
+  return target.pathname + target.search + target.hash;
 }

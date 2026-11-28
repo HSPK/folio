@@ -8,7 +8,7 @@ test("settings dropdowns share the More menu surface and keep native selection",
   test.skip(!await page.evaluate(() => CSS.supports("appearance", "base-select") && CSS.supports("selector(::picker(select))")));
   for (const theme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: theme });
-    await page.locator("#more-menu > summary").click();
+    await page.locator("#more-menu > button").click();
     const surface = await page.locator("#more-actions-panel").evaluate(node => {
       const style = getComputedStyle(node);
       return [style.backgroundColor, style.borderRadius, style.boxShadow];
@@ -31,7 +31,7 @@ test("settings dropdowns share the More menu surface and keep native selection",
   }
 });
 
-test("non-critical messages show in full in a modal, avoid Save and can be dismissed", async ({ page, browserName }) => {
+test("unrelated warnings wait for a modal to close and can be dismissed without stealing focus", async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 680 });
   await page.route("**/api/appearance", route => route.fulfill({
     json: { theme: "system", latinFont: "sans-serif", cjkFont: "Folio Missing Audit Font" },
@@ -44,27 +44,27 @@ test("non-critical messages show in full in a modal, avoid Save and can be dismi
   await font.focus();
   await expect(font).toBeFocused();
   await expect(page.getByRole("button", { name: "Toggle status messages", exact: true })).toBeHidden();
-  await expect(warning).toBeVisible();
-  await expect.poll(async () => {
-    const stack = await page.locator("#status-notices").boundingBox();
-    const actions = await page.locator(".settings-actions").boundingBox();
-    return stack.y + stack.height <= actions.y - 7;
-  }).toBe(true);
+  await expect(warning).toBeHidden();
+  await expect(page.locator("#status-notices")).toBeHidden();
   const save = await page.locator("#settings-save").boundingBox();
   expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, {
     x: save.x + save.width / 2, y: save.y + save.height / 2,
   })).toBe("settings-save");
   await page.locator("#settings-save").click({ trial: true });
   if (browserName !== "webkit") {
-    await page.screenshot({ path: test.info().outputPath("warning-avoids-modal-actions.png") });
+    await page.screenshot({ path: test.info().outputPath("warning-waits-for-modal.png") });
     await page.emulateMedia({ colorScheme: "dark" });
-    await page.screenshot({ path: test.info().outputPath("warning-avoids-modal-actions-dark.png") });
+    await page.screenshot({ path: test.info().outputPath("warning-waits-for-modal-dark.png") });
     await page.emulateMedia({ colorScheme: "light" });
   }
+  await page.locator("#settings-cancel").click();
+  await expect(warning).toBeVisible();
+  const editor = page.locator(".ProseMirror");
+  await editor.focus();
   const card = page.locator(".status-card").filter({ has: warning });
   await card.getByRole("button", { name: "Dismiss message" }).click();
   await expect(card).toBeHidden();
-  await expect(font).toBeFocused();
+  await expect(editor).toBeFocused();
 });
 
 test("actionable modal errors remain visible when other messages are collapsed", async ({ page }) => {
@@ -76,7 +76,8 @@ test("actionable modal errors remain visible when other messages are collapsed",
   const error = page.locator("#settings-error");
   await expect(error).toBeVisible();
   await expect(error).toHaveText("Preferences could not be saved.");
-  await expect(page.locator("#status-notices")).toHaveAttribute("role", "alert");
+  await expect(page.locator("#settings-form #settings-error")).toHaveAttribute("role", "alert");
+  await expect(page.locator("#status-notices")).not.toContainText("Preferences could not be saved.");
   await expect(page.locator(".status-card").filter({ has: error }).getByRole("button", { name: "Dismiss message" })).toHaveCount(0);
   await page.locator("#settings-cancel").click();
   await expect(error).toBeHidden();
@@ -116,7 +117,7 @@ test("More keeps Settings visible while recovery scrolls and exposes licenses th
   try {
     const [page] = library.pages;
     await page.setViewportSize({ width: 780, height: 420 });
-    await page.locator("#more-menu > summary").click();
+    await page.locator("#more-menu > button").click();
     await expect(page.locator("#more-document-actions")).toBeVisible();
     await expect(page.locator("#more-workspace-actions")).toBeVisible();
     await expect(page.locator("#history-open")).toBeHidden();
@@ -134,7 +135,7 @@ test("More keeps Settings visible while recovery scrolls and exposes licenses th
     await expect(page.locator("#about-dialog").getByRole("link", { name: "Third-party licenses" }))
       .toHaveAttribute("href", "/THIRD-PARTY-LICENSES.txt");
     await page.locator("#about-close").click();
-    await expect(page.locator("#more-menu > summary")).toBeFocused();
+    await expect(page.locator("#more-menu > button")).toBeFocused();
   } finally { await library.close(); }
 });
 
@@ -145,7 +146,7 @@ test("the floating menu keeps collaboration presence distinct from public sharin
     const join = page.locator("#collaboration-join");
     await expect(join).toHaveAttribute("aria-pressed", "true");
     await expect(join).toHaveText("Collaborating");
-    await page.locator("#more-menu > summary").click();
+    await page.locator("#more-menu > button").click();
     await expect(page.locator('#document-view-options [aria-pressed="true"] svg')).toBeVisible();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(join).toHaveText(/\d+ online/);

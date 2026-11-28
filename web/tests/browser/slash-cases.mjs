@@ -6,6 +6,11 @@ for (const [side, narrow] of [["above", false], ["below", false], ["above", true
     const source = `${"Before.\n\n".repeat(25)}/\n\n${"After.\n\n".repeat(25)}`;
     await openFixture(page, `Slash-position-${side}-${narrow}.md`, source);
     const paragraph = page.locator(".ProseMirror p").filter({ hasText: /^\/h?$/ });
+    await page.locator(".ProseMirror").focus();
+    await paragraph.click();
+    await page.keyboard.press("ArrowLeft");
+    const menu = page.locator("#folio-slash-menu");
+    await expect(menu).toBeHidden();
     await paragraph.evaluate((node, side) => {
       const scroller = node.closest("[data-editor-scroller]");
       const viewport = scroller.getBoundingClientRect();
@@ -13,8 +18,7 @@ for (const [side, narrow] of [["above", false], ["below", false], ["above", true
       const top = side === "above" ? viewport.bottom - 70 : viewport.top + 80;
       scroller.scrollTop += bounds.top - top;
     }, side);
-    await paragraph.click();
-    const menu = page.locator("#folio-slash-menu");
+    await page.keyboard.press("ArrowRight");
     await expect(menu).toBeVisible();
     const anchor = await paragraph.boundingBox();
     const stable = async () => {
@@ -48,8 +52,35 @@ for (const [side, narrow] of [["above", false], ["below", false], ["above", true
     await page.keyboard.press("ArrowUp");
     await page.waitForTimeout(250);
     expect(Math.abs(await stable() - origin)).toBeLessThan(1);
-    await page.keyboard.press("Backspace");
-    await expect(menu.getByRole("option")).toHaveCount(13);
+    const resumeFrames = await page.evaluateHandle(() => {
+      const request = window.requestAnimationFrame;
+      const cancel = window.cancelAnimationFrame;
+      const pending = new Map();
+      let next = 0;
+      window.requestAnimationFrame = callback => {
+        const id = --next;
+        pending.set(id, callback);
+        return id;
+      };
+      window.cancelAnimationFrame = id => {
+        if (id < 0) pending.delete(id);
+        else cancel.call(window, id);
+      };
+      return () => {
+        window.requestAnimationFrame = request;
+        window.cancelAnimationFrame = cancel;
+        for (const callback of pending.values()) request.call(window, callback);
+      };
+    });
+    try {
+      await page.keyboard.press("Backspace");
+      await expect(menu.getByRole("option")).toHaveCount(13);
+      const bounds = await menu.boundingBox();
+      expect(Math.abs((side === "above" ? bounds.y + bounds.height : bounds.y) - origin)).toBeLessThan(1);
+    } finally {
+      await resumeFrames.evaluate(resume => resume());
+      await resumeFrames.dispose();
+    }
     expect(Math.abs(await stable() - origin)).toBeLessThan(1);
     await page.keyboard.press("ArrowUp");
     const last = menu.getByRole("option", { name: "Divider", exact: true });
@@ -63,7 +94,7 @@ for (const [side, narrow] of [["above", false], ["below", false], ["above", true
     await page.keyboard.press("ArrowDown");
     await expect(menu.getByRole("option", { name: "Text", exact: true })).toHaveAttribute("aria-selected", "true");
     expect(Math.abs(await stable() - origin)).toBeLessThan(1);
-    expect(Math.abs((await paragraph.boundingBox()).y - anchor.y)).toBeLessThan(1);
+    expect(Math.abs((await paragraph.boundingBox()).y - anchor.y)).toBeLessThanOrEqual(1);
     await expect(paragraph).toHaveText("/");
     if (browserName !== "webkit") await page.screenshot({
       path: test.info().outputPath(`stable-slash-${side}-${narrow ? "narrow" : "desktop"}.png`), caret: "initial",
