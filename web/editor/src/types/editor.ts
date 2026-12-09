@@ -1,6 +1,7 @@
 import type { Editor } from "@milkdown/core";
 import type { Node as ProseNode } from "@milkdown/prose/model";
 import type { EditorView } from "@milkdown/prose/view";
+import type { Transaction } from "@milkdown/prose/state";
 import type { Root } from "mdast";
 import type { JSONRecord } from "@milkdown/transformer";
 import type { LiveEdit } from "../markdown-history.ts";
@@ -139,6 +140,8 @@ export interface BodySerializer {
   reset(document: ProseNode, source: string, tree?: Root): void;
   serialize(document: ProseNode): string;
   blockRange(document: ProseNode, source: string, index: number): TextSelectionRange | null;
+  plainPosition(document: ProseNode, source: string, offset: number): number | null;
+  applyPlainRemote(tr: Transaction, source: string, next: string): boolean;
 }
 
 export interface EditorSession {
@@ -150,6 +153,7 @@ export interface EditorSession {
   bodyAst: Root;
   bodyAstSource: string;
   ready: boolean;
+  applyingRemote?: boolean;
   editor: Editor | null;
   view: EditorView | null;
   outlineSignature: string;

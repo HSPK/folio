@@ -115,6 +115,9 @@ export function createDocumentSession() {
     markConflict() {
       conflict = true;
     },
+    isDirty(text: string) {
+      return analysis && analyzedText === text ? analysis.changed : isDirty(document, text);
+    },
     analyze(text: string) {
       if (analysis && analyzedText === text) return analysis;
       let lines = 1;

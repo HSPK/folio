@@ -162,9 +162,18 @@ test("large tree interaction frame benchmark", async ({ page }) => {
       if ((a.closest("li").previousElementSibling === b.closest("li")) !== after) throw Error("Order not applied");
     }
     const nav = document.querySelector("#file-nav");
+    // Folders are collapsed by default; populate the scrolling workload after timing the toggles.
+    for (const folder of nav.querySelectorAll('details[data-path^="Bench-"]')) {
+      if (!folder.open) {
+        const toggled = new Promise(resolve => folder.addEventListener("toggle", resolve, { once: true }));
+        folder.open = true;
+        await toggled;
+      }
+      if (nav.scrollHeight - nav.clientHeight >= 8640) break;
+    }
     nav.scrollTop = 0;
     for (let i=0;i<48;i++) await measure("scroll",()=>{nav.scrollTop += 180;});
-    if (nav.scrollTop < 8000) throw Error("List did not scroll");
+    if (nav.scrollTop < 8000) throw Error(`List scrolled ${nav.scrollTop} of ${nav.scrollHeight - nav.clientHeight}px`);
     return frames;
   });
   const resizer = page.locator("#sidebar-resizer"), rect = await resizer.boundingBox();
@@ -226,14 +235,21 @@ test("sidebar drag order mixes files and folders immediately and survives reload
   await page.mouse.down();
   const edge = { position: { x: 24, y: 2 } };
   await row("Box").hover(edge);
-  await row("Box").hover(edge);
-  const indicator = row("Box").locator("xpath=ancestor::li[1]");
-  await expect(indicator).toHaveAttribute("data-drop-target", "before");
-  expect(await indicator.evaluate(li => getComputedStyle(li, "::after").height)).toBe("2px");
+  await expect(page.locator(".tree-drag-ghost")).toBeVisible();
+  await expect.poll(siblings).toEqual(["B.md", "Box", "A.md"]);
   await page.mouse.up();
+  await expect(page.locator(".tree-drag-ghost")).toHaveCount(0);
   await expect.poll(siblings).toEqual(["B.md", "Box", "A.md"]);
   const bounds = await row("A.md").boundingBox();
   await row("Box").dragTo(row("A.md"), { targetPosition: { x: 24, y: bounds.height - 2 } });
+  await expect.poll(siblings).toEqual(["B.md", "A.md", "Box"]);
+  // Escape during a live drag cancels and restores the pre-drag order.
+  await row("Box").hover();
+  await page.mouse.down();
+  await row("B.md").hover(edge);
+  await expect.poll(siblings).toEqual(["Box", "B.md", "A.md"]);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
   await expect.poll(siblings).toEqual(["B.md", "A.md", "Box"]);
   await page.reload();
   await expect.poll(siblings).toEqual(["B.md", "A.md", "Box"]);

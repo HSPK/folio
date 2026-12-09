@@ -3,7 +3,7 @@ import { diffChars } from "diff";
 import { EditorState, Transaction } from "@codemirror/state";
 import { redoDepth, undoDepth } from "@codemirror/commands";
 import { historyTransaction, type HistoryCommand } from "./markdown-history.ts";
-import type { ChangedRange, TextSelectionRange } from "./types/editor.ts";
+import type { ChangedRange, SourceChanges, TextSelectionRange } from "./types/editor.ts";
 
 export interface RelativeSelection {
   anchor: number[];
@@ -11,6 +11,59 @@ export interface RelativeSelection {
 }
 
 export { mergeUpdates as mergeSharedUpdates } from "yjs";
+
+function changedRanges(event: Y.YTextEvent) {
+  const ranges: ChangedRange[] = [];
+  let a = 0,
+    b = 0;
+  for (const change of event.delta) {
+    if (change.retain) {
+      a += change.retain;
+      b += change.retain;
+    } else {
+      const previous = ranges.at(-1);
+      const adjacent = previous?.toA === a && previous.toB === b;
+      const fromA = a,
+        fromB = b;
+      a += change.delete ?? 0;
+      b += typeof change.insert === "string" ? change.insert.length : 0;
+      if (adjacent) {
+        previous.toA = a;
+        previous.toB = b;
+      } else ranges.push({ fromA, toA: a, fromB, toB: b });
+    }
+  }
+  return ranges;
+}
+
+// Only use a surface transaction if its unchanged spans still describe this replica.
+// IME, recovery and normalized input can legitimately have a different baseline.
+function matchesChanges(before: string, after: string, changes: SourceChanges) {
+  if (changes.beforeLength !== before.length || changes.afterLength !== after.length) return false;
+  let a = 0,
+    b = 0;
+  const splitsPair = (s: string, i: number) => i > 0 && i < s.length && /[\uDC00-\uDFFF]/.test(s[i]);
+  for (const { fromA, toA, fromB, toB } of changes.ranges) {
+    if (
+      fromA < a ||
+      fromB < b ||
+      toA < fromA ||
+      toB < fromB ||
+      toA > before.length ||
+      toB > after.length ||
+      fromA - a !== fromB - b ||
+      before.slice(a, fromA) !== after.slice(b, fromB) ||
+      splitsPair(before, fromA) ||
+      splitsPair(before, toA) ||
+      splitsPair(after, fromB) ||
+      splitsPair(after, toB)
+    )
+      return false;
+    a = toA;
+    b = toB;
+  }
+  return before.slice(a) === after.slice(b);
+}
 
 export function createSharedText(onUpdate: (update: Uint8Array) => void) {
   const doc = new Y.Doc();
@@ -20,7 +73,10 @@ export function createSharedText(onUpdate: (update: Uint8Array) => void) {
   const undo = new Y.UndoManager(text, { trackedOrigins: new Set([local]), captureTimeout: 500 });
   let prior: EditorState | null = null;
   let priorRedos = 0;
+  let cached: string | null = null;
+  const valueOfText = () => (cached ??= text.toString());
   text.observe((event) => {
+    cached = null;
     if (!prior || event.transaction.origin === handoff) return;
     // Map the solo inverses through the actual CRDT deltas (not a string diff: identical
     // characters can have different owners). Neither peer edits nor room undo enter this stack.
@@ -62,21 +118,46 @@ export function createSharedText(onUpdate: (update: Uint8Array) => void) {
   };
   return {
     get value() {
-      return text.toString();
+      return valueOfText();
     },
-    replace(value: string) {
-      const previous = text.toString();
+    replace(value: string, caret?: number, changeset?: SourceChanges) {
+      const previous = valueOfText();
       if (previous === value) return;
+      if (changeset && text.length === previous.length && matchesChanges(previous, value, changeset)) {
+        doc.transact(() => {
+          for (const { fromA, toA, fromB, toB } of changeset.ranges) {
+            if (toA > fromA) text.delete(fromB, toA - fromA);
+            if (toB > fromB) text.insert(fromB, value.slice(fromB, toB));
+          }
+        }, local);
+        return;
+      }
       let start = 0;
       let a = previous.length;
       let b = value.length;
-      while (start < a && start < b && previous.charCodeAt(start) === value.charCodeAt(start)) start++;
+      // Equal characters on either side of the edit are distinct CRDT items.
+      // Prefer the writer's actual boundary when it explains the entire splice.
+      const delta = b - a;
+      const at = caret === undefined ? -1 : caret - Math.max(0, delta);
+      if (
+        delta &&
+        at >= 0 &&
+        at <= Math.min(a, b) &&
+        previous.slice(0, at) === value.slice(0, at) &&
+        previous.slice(at - Math.min(0, delta)) === value.slice(at + Math.max(0, delta))
+      ) {
+        start = at;
+        a = at - Math.min(0, delta);
+        b = at + Math.max(0, delta);
+      } else {
+        while (start < a && start < b && previous.charCodeAt(start) === value.charCodeAt(start)) start++;
+        while (a > start && b > start && previous.charCodeAt(a - 1) === value.charCodeAt(b - 1)) {
+          a--;
+          b--;
+        }
+      }
       // Y.Text offsets are UTF-16, but its items cannot be split inside a surrogate pair.
       if (start && /[\uD800-\uDBFF]/.test(previous[start - 1])) start--;
-      while (a > start && b > start && previous.charCodeAt(a - 1) === value.charCodeAt(b - 1)) {
-        a--;
-        b--;
-      }
       if (a < previous.length && /[\uDC00-\uDFFF]/.test(previous[a])) {
         a++;
         b++;
@@ -101,6 +182,23 @@ export function createSharedText(onUpdate: (update: Uint8Array) => void) {
     apply(update: Uint8Array) {
       Y.applyUpdate(doc, update, "remote");
     },
+    applyWithChanges(update: Uint8Array) {
+      const before = valueOfText();
+      const plain = text.length === before.length;
+      const deltas: ChangedRange[][] = [];
+      const capture = (event: Y.YTextEvent) => deltas.push(changedRanges(event));
+      text.observe(capture);
+      try {
+        Y.applyUpdate(doc, update, "remote");
+        // Multiple transactions have different coordinate spaces. Embedded
+        // items also occupy Y.Text offsets without appearing in its string.
+        return plain && deltas.length === 1 && text.length === valueOfText().length
+          ? { before, ranges: deltas[0] }
+          : null;
+      } finally {
+        text.unobserve(capture);
+      }
+    },
     snapshot() {
       return Y.encodeStateAsUpdate(doc);
     },
@@ -109,14 +207,19 @@ export function createSharedText(onUpdate: (update: Uint8Array) => void) {
     },
     relative(selection: TextSelectionRange | null) {
       if (!selection) return null;
-      const position = (index: number) =>
+      const position = (index: number, assoc: number) =>
         Array.from(
           Y.encodeRelativePosition(
-            Y.createRelativePositionFromTypeIndex(text, Math.max(0, Math.min(text.length, index))),
+            Y.createRelativePositionFromTypeIndex(text, Math.max(0, Math.min(text.length, index)), assoc),
           ),
         );
-      const anchor = position(selection.from);
-      return { anchor, head: selection.from === selection.to ? anchor : position(selection.to) };
+      // Stay after one's own preceding character, not after future peer typing.
+      // For a range, bind both ends to the selected text, in either direction.
+      const anchor = position(selection.from, selection.from < selection.to ? 0 : -1);
+      return {
+        anchor,
+        head: selection.from === selection.to ? anchor : position(selection.to, selection.to < selection.from ? 0 : -1),
+      };
     },
     resolve(cursor: RelativeSelection | null) {
       if (!cursor) return null;
@@ -148,27 +251,7 @@ export function createSharedText(onUpdate: (update: Uint8Array) => void) {
           event.transaction.origin !== handoff
         )
           return;
-        const ranges: ChangedRange[] = [];
-        let a = 0,
-          b = 0;
-        for (const change of event.delta) {
-          if (change.retain) {
-            a += change.retain;
-            b += change.retain;
-          } else {
-            const previous = ranges.at(-1);
-            const range = previous?.toA === a && previous.toB === b ? previous : null;
-            const fromA = a,
-              fromB = b;
-            a += change.delete ?? 0;
-            b += typeof change.insert === "string" ? change.insert.length : 0;
-            if (range) {
-              range.toA = a;
-              range.toB = b;
-            } else ranges.push({ fromA, toA: a, fromB, toB: b });
-          }
-        }
-        notify(ranges, text.toString());
+        notify(changedRanges(event), valueOfText());
       };
       text.observe(observe);
       return () => text.unobserve(observe);

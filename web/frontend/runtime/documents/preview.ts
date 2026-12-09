@@ -2,14 +2,14 @@ import { documentSession } from "../../state/document";
 import { decodedPreview } from "../../api/contracts";
 import { decorateCodeBlocks } from "@folio/editor-runtime";
 import { applyTableLayout, readTableLayout } from "../../../shared/table-layout";
-import { MAX_MARKDOWN_BYTES, serializeEditorText } from "@folio/model";
+import { MAX_MARKDOWN_BYTES, markdownByteLength, serializeEditorText } from "@folio/model";
 import type { DocumentSessionId } from "@folio/model";
 import { shell } from "../../state/shell";
 import { element, clearTimer, requireValue } from "../../types/elements";
 import { errorContext } from "../../types/errors";
 import { connectionFailure } from "../accounts/authentication";
 import { api } from "../core/api";
-import { appState, currentEditorAnalysis, rootChanged } from "../core/bootstrap";
+import { appState, rootChanged } from "../core/bootstrap";
 import { ApiError, aborted, previewStatus } from "../core/dom";
 import { settingsState } from "../preferences/settings";
 import { projectUrl } from "./resources";
@@ -162,11 +162,8 @@ function refreshPreviewLink(node: HTMLElement): void {
   const url = projectUrl(node.dataset.noteUrl);
   if (url) {
     if (node.getAttribute(attribute) !== url) node.setAttribute(attribute, url);
-    if (node.dataset.noteTitle) node.title = node.dataset.noteTitle;
-    else node.removeAttribute("title");
   } else {
     node.removeAttribute(attribute);
-    node.title = "Resource unavailable";
   }
 }
 export function scrollToHeading(hash: string): void {
@@ -204,10 +201,6 @@ export function schedulePreview(delay = settingsState.webPreferences.previewDela
   invalidatePreview();
   if (!documentSession.current || documentSession.current.id.startsWith("local-new:")) return;
   if (!["split", "preview"].includes(shell.view)) return;
-  if (currentEditorAnalysis().bytes > MAX_MARKDOWN_BYTES) {
-    previewStatus("Preview paused: over 4 MiB", true);
-    return;
-  }
   if (rootChanged()) {
     previewStatus("Preview paused: folder changed", true);
     return;
@@ -238,12 +231,16 @@ export function schedulePreview(delay = settingsState.webPreferences.previewDela
   appState.previewTimer = window.setTimeout(async () => {
     if (!appState.previewGate.isCurrent(ticket) || id !== documentSession.id || revision !== documentSession.revision)
       return;
-    const controller = new AbortController();
-    appState.previewController = controller;
     const body = {
       id: requireValue(documentSession.current).id,
       content: serializeEditorText(requireValue(documentSession.current), appState.editor.value),
     };
+    if (markdownByteLength(body.content) > MAX_MARKDOWN_BYTES) {
+      previewStatus("Preview paused: over 4 MiB", true);
+      return;
+    }
+    const controller = new AbortController();
+    appState.previewController = controller;
     previewStatus("Updating…");
     try {
       const payload = await api("/api/preview", {

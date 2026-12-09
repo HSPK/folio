@@ -22,7 +22,6 @@ export function documentNotice(text: string, kind: string = ""): void {
   clearFeedback?.();
   const node = element("document-message");
   notice(node, text, kind);
-  node.title = text;
   if (!text || kind !== "success") return;
   let release = () => {};
   const reset = () => {
@@ -32,7 +31,6 @@ export function documentNotice(text: string, kind: string = ""): void {
     clearFeedback = undefined;
     if (node.textContent === text && node.classList.contains("is-success")) {
       notice(node, "");
-      node.title = "";
     }
   };
   const timer = window.setTimeout(reset, 1600);

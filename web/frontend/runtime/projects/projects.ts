@@ -2,10 +2,11 @@ import { projectModel } from "../../state/projects";
 import { projectViewState as projectState } from "./view-state";
 import { authenticationSession } from "../../state/authentication";
 import { documentSession } from "../../state/document";
-import { libraryModel, libraryView } from "../../state/library";
+import { libraryCatalog, libraryModel, libraryView, setFolderCreationScope } from "../../state/library";
 import { createProjectTransitions } from "../../services/project-transitions";
 import {
   documentSharing,
+  folderSharing,
   projectSharing,
   projectSource,
   type ProjectChange,
@@ -14,7 +15,6 @@ import {
   isResourceId,
   readNoteRoute,
 } from "@folio/model";
-import { createButton } from "@folio/editor-runtime";
 import type { Project, RouteMode } from "../../types/domain";
 import { element, requiredQuery, requireValue } from "../../types/elements";
 import { errorContext } from "../../types/errors";
@@ -30,7 +30,7 @@ import { confirmAction, hasDialogConfirmation } from "../dialogs/dialogs";
 import { captureDraft, discardLocalDraft } from "../documents/drafts";
 import { imageUploading } from "../documents/images";
 import { cancelDocumentLoad, clearDocument, commitUrl, restoreCommittedUrl } from "../documents/navigation";
-import { documentResource, resourceState } from "../documents/resources";
+import { documentResource } from "../documents/resources";
 import { cancelAutoSave, saveBeforeLeaving, scheduleAutoSave } from "../documents/saving";
 import { applicationLifetime, applicationSignal, listen, onApplicationDispose } from "../lifecycle";
 import { buttonFeedback } from "../../../shared/feedback";
@@ -49,11 +49,13 @@ import {
   projectManagerOpen,
   refreshProjectBusy,
   renderProjects,
-  setProjectView,
   focusProjectList,
   showProjectBrowse,
   syncProjectSource,
 } from "./dialog";
+import { openSharing } from "./sharing-form";
+import { projectCanCreate, projectCreationScope } from "./permissions";
+export { openSharing } from "./sharing-form";
 
 let projectTransitions: ReturnType<typeof createProjectTransitions> | null = null;
 let activation: symbol | null = null;
@@ -145,10 +147,11 @@ export function initializeProjectsProjects(): void {
   });
   listen(element("share-page"), "click", () => {
     closeMenus();
-    void openSharing(requireValue(projectModel.active), requireValue(documentSession.current).path);
+    const current = requireValue(documentSession.current);
+    void openSharing(requireValue(projectModel.active), { kind: "document", path: current.path, document: current.id });
   });
   listen(element("sharing-cancel"), "click", () => {
-    if (projectDialogState.projectSessionOrigin === "document") closeProjectManager();
+    if (projectDialogState.projectSessionOrigin === "resource") closeProjectManager();
     else void backProjectView({ discard: true });
   });
   listen(element("sharing-form"), "submit", (event) => {
@@ -159,23 +162,20 @@ export function initializeProjectsProjects(): void {
     if (element("sharing-copy-link").disabled) return;
     notice(element("sharing-error"), "");
     const target = requireValue(projectState.sharingTarget, "Sharing target");
+    if (target.kind === "folder") return;
     const url = new URL("/", window.location.href);
     url.searchParams.set("project", target.project.id);
-    if (target.path)
-      url.searchParams.set(
-        /\.(md|markdown)$/i.test(target.path) ? "document" : "asset",
-        requireValue(target.document, "Shared file identity"),
-      );
+    if (target.kind === "document")
+      url.searchParams.set(/\.(md|markdown)$/i.test(target.path) ? "document" : "asset", target.document);
     else url.searchParams.delete("document");
     url.hash = "";
     try {
-      const link = target.path ? target.project.publicLinks?.[target.path] : undefined;
+      const link = target.kind === "document" ? target.project.publicLinks?.[target.path] : undefined;
       if (element("sharing-level").value === "publicRead" && !link) throw new Error("Save permissions first");
       if (
         !link &&
-        target.path &&
+        target.kind === "document" &&
         /\.(md|markdown)$/i.test(target.path) &&
-        target.document &&
         compactPageUrl(url).pathname.length !== "/n/".length + 8
       ) {
         await api(`/api/resource?id=${target.document}`, {
@@ -201,12 +201,23 @@ export function projectStorageKey() {
 }
 
 export function updateProjectControls(): void {
+  const treeReady = Boolean(appState.currentRoot && libraryCatalog.loaded);
+  const canCreate = treeReady && projectCanCreate();
+  setFolderCreationScope(treeReady && projectCreationScope());
+  element("file-list").toggleAttribute("data-can-add", treeReady);
+  for (const id of ["new-note", "new-folder", "new-from-template", "empty-new-note"] as const)
+    element(id).disabled = !canCreate;
   element("settings-open").hidden = publicState.publicView;
   element("sidebar-toggle").hidden = publicState.publicView;
   element("sidebar-settings-open").hidden = publicState.publicView;
   element("projects-open").hidden = authenticationSession.mode !== "users";
   element("app-name").hidden = authenticationSession.mode === "users";
-  setText(element("projects-open"), projectModel.active?.name ?? "Projects");
+  const projectName = projectModel.active?.name?.trim() ?? "";
+  setText(element("projects-open"), projectName || "Projects");
+  setText(
+    element("sidebar-avatar"),
+    authenticationSession.mode === "users" && projectName ? [...projectName][0].toUpperCase() : "F",
+  );
   element("share-page").hidden = !projectModel.active?.owned || !documentSession.resourceId;
 }
 export async function ensureProject(isCurrent = () => true) {
@@ -374,100 +385,13 @@ async function openProjects(): Promise<void> {
     notice(element("project-error"), error.message, "error");
   }
 }
-export async function openSharing(
-  project: Project,
-  path: string | null = null,
-  resourceId: string | null = null,
-): Promise<void> {
-  const owner = applicationSignal();
-  const scope = authenticationSession.scope;
-  if (!(await allowProjectNavigation())) return;
-  if (owner.aborted || !authenticationSession.isCurrent(scope)) return;
-  const current = projectModel.get(project.id);
-  if (!current) {
-    documentNotice("Project unavailable", "error");
-    return;
-  }
-  project = current;
-  resourceId ??= path
-    ? (project.documentIds?.[path] ??
-      resourceState.resourceLocations.get(resourceState.resourceLocation(project.id, path))?.id ??
-      null)
-    : null;
-  if (path && !isResourceId(resourceId)) {
-    documentNotice("Document unavailable", "error");
-    return;
-  }
-  const parent =
-    projectManagerOpen() && projectDialogState.projectView === "sharing" && !projectState.sharingTarget?.path && path
-      ? requireValue(projectState.sharingTarget).project
-      : null;
-  if (!projectManagerOpen()) projectDialogState.projectSessionOrigin = path ? "document" : "browse";
-  projectDialogState.projectParent = parent;
-  projectState.sharingTarget = { project, path, document: resourceId };
-  projectDialogState.projectDialog.dataset.scope = path ? "document" : "project";
-  const file = Boolean(path && !/\.(md|markdown)$/i.test(path));
-  const readOnly = Boolean(path && /\.(pdf|xlsx)$/i.test(path));
-  setText(element("sharing-title"), path ? (file ? "File permissions" : "Document permissions") : "Project settings");
-  setText(element("sharing-description"), path ?? project.name);
-  const options = [
-    ...(path ? [["inherit", "Inherit Project permission"]] : []),
-    ["private", "Private (owner only)"],
-    ["read", "Signed-in users can read"],
-    ...(!readOnly ? [["edit", "Signed-in users can edit"]] : []),
-    ...(path ? [["publicRead", "Public link (no login required)"]] : []),
-  ];
-  element("sharing-level").replaceChildren(...options.map(([value, label]) => new Option(label, value)));
-  const link = path ? project.publicLinks?.[path] : null;
-  element("sharing-level").value = path ? (link ? "publicRead" : (project.pages[path] ?? "inherit")) : project.shared;
-  element("sharing-public-edit").checked = !file && link?.access === "edit";
-  element("sharing-public-edit").disabled = file;
-  element("sharing-public-edit").closest("label")!.hidden = file;
-  const expiration = link?.expiresAt ? new Date(link.expiresAt) : null;
-  element("sharing-expires").value = expiration
-    ? new Date(expiration.getTime() - expiration.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-    : "";
-  element("sharing-password").value = "";
-  element("sharing-password").disabled = false;
-  element("sharing-clear-password").checked = false;
-  element("sharing-clear-password-field").hidden = !link?.passwordRequired;
-  renderPublicShareFields();
-  const documents = [...new Set([...Object.keys(project.pages), ...Object.keys(project.publicLinks ?? {})])].sort();
-  element("sharing-documents").replaceChildren(
-    ...(path ? [] : documents).map((documentPath) => {
-      const button = createButton({
-        label: documentPath,
-        icon: project.publicLinks?.[documentPath] ? "globe" : "file",
-        text: documentPath,
-        onClick: () => void openSharing(project, documentPath, project.documentIds?.[documentPath]),
-      });
-      button.className = "project-open";
-      return button;
-    }),
-  );
-  element("sharing-documents-section").hidden = Boolean(path) || !documents.length;
-  element("sharing-project-fields").hidden = Boolean(path);
-  element("sharing-name").value = project.name;
-  element("sharing-root").value = project.root ?? "";
-  element("sharing-root").readOnly = authenticationSession.user?.role !== "admin";
-  element("sharing-image-directory").value = project.imageDirectory;
-  element("sharing-name").required = !path;
-  element("sharing-root").required = !path;
-  element("sharing-image-directory").required = !path;
-  notice(element("sharing-error"), "");
-  setProjectView("sharing");
-  projectDialogState.projectFormSnapshot = projectFormState();
-  refreshSharingCopy();
-  openProjectManager();
-  element(path ? "sharing-level" : "sharing-name").focus();
-}
 export async function saveSharing(resetLink = false): Promise<void> {
   if (projectDialogState.sharingSaving || hasDialogConfirmation(projectDialogState.projectDialog)) return;
   const owner = applicationSignal();
   const scope = authenticationSession.scope;
   const current = () => !owner.aborted && authenticationSession.isCurrent(scope);
   const target = requireValue(projectState.sharingTarget, "Sharing target");
-  const { project, path, document } = target;
+  const { project, path } = target;
   const selection = projectModel.selection;
   const root = element("sharing-root").value.trim();
   const fields = {
@@ -489,7 +413,9 @@ export async function saveSharing(resetLink = false): Promise<void> {
   notice(element("sharing-error"), "");
   try {
     let body: ProjectChange;
-    if (path) {
+    if (target.kind === "folder") {
+      body = { action: "folder", id: project.id, folder: target.folder, permission: folderSharing(fields.permission) };
+    } else if (target.kind === "document") {
       const permission = documentSharing(
         fields.permission === "publicRead" && fields.publicEdit ? "publicEdit" : fields.permission,
       );
@@ -498,7 +424,7 @@ export async function saveSharing(resetLink = false): Promise<void> {
       body = {
         action: "document",
         id: project.id,
-        document: requireValue(document, "Shared document identity"),
+        document: target.document,
         permission,
         resetLink,
         ...(permission.startsWith("public")
@@ -538,14 +464,15 @@ export async function saveSharing(resetLink = false): Promise<void> {
     target.project = next;
     element("sharing-password").value = "";
     element("sharing-clear-password").checked = false;
-    element("sharing-clear-password-field").hidden = !path || !next.publicLinks?.[path]?.passwordRequired;
+    element("sharing-clear-password-field").hidden =
+      target.kind !== "document" || !next.publicLinks?.[target.path]?.passwordRequired;
     projectDialogState.projectFormSnapshot = null;
     if (changedActiveRoot) {
       await activateProject(next, { directoryChanged: true });
     } else if (body.action === "document" && body.permission.startsWith("public")) {
       renderPublicShareFields();
       projectDialogState.projectFormSnapshot = projectFormState();
-    } else if (projectDialogState.projectSessionOrigin === "document") closeProjectManager();
+    } else if (projectDialogState.projectSessionOrigin === "resource") closeProjectManager();
     else if (path && projectDialogState.projectParent) {
       projectDialogState.sharingSaving = false;
       await backProjectView({ discard: true });

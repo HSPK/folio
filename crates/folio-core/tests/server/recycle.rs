@@ -200,3 +200,104 @@ fn rejects_symlink_bin_or_unsafe_member_without_partial_deletion() {
     assert!(w.root.join("dir/n.md").exists());
     assert_eq!(ok(c.api("GET", "/api/trash", None)), json!([]));
 }
+
+#[test]
+fn recursive_folder_rules_follow_moves_and_restore_only_to_the_recycled_tree() {
+    let w = Workspace::new();
+    w.write("scope/restricted/n.md", "visible exception");
+    w.write(
+        "scope/restricted/secret.md",
+        "![outside](../../external.png)",
+    );
+    w.write("scope/restricted/data.pdf", "private");
+    w.write("external.png", "protected by the private note");
+    w.write("scope/edit.md", "editable");
+    let server = start_with_users(&w.root, 0, users(&w)).unwrap();
+    let c = Client::new(&server);
+    let owner = login(&c, "alice");
+    let reader = login(&c, "bob");
+    let req = |user: &str, method: &str, path: &str, body| {
+        request(&c, user, "default", method, path, body)
+    };
+    let id = |path, kind| resource_id(&c, &owner, "default", path, kind);
+    let scope = id("scope", "directory");
+    let nested = id("scope/restricted", "directory");
+    let edit = id("scope/edit.md", "document");
+    let shared = id("scope/restricted/n.md", "document");
+    let pdf = id("scope/restricted/data.pdf", "asset");
+    let external = id("external.png", "asset");
+    let secret = id("scope/restricted/secret.md", "document");
+    ok(req(
+        &owner,
+        "POST",
+        "/api/projects",
+        Some(json!({
+            "action":"share","id":"default","shared":"read"
+        })),
+    ));
+    for (folder, permission) in [(&scope, "edit"), (&nested, "private")] {
+        ok(req(
+            &owner,
+            "POST",
+            "/api/projects",
+            Some(json!({
+                "action":"folder","id":"default","folder":folder,"permission":permission
+            })),
+        ));
+    }
+    ok(req(
+        &owner,
+        "POST",
+        "/api/projects",
+        Some(json!({
+            "action":"document","id":"default","document":shared,"permission":"read"
+        })),
+    ));
+    let before = ok(req(
+        &owner,
+        "GET",
+        &format!("/api/document?id={secret}"),
+        None,
+    ));
+    ok(req(
+        &owner,
+        "PUT",
+        "/api/document",
+        Some(json!({
+            "id":secret,"version":before["version"],"content":"no current references"
+        })),
+    ));
+    req(&reader, "GET", &format!("/assets?id={external}"), None).error(403);
+    let rename = Some(json!({"id":scope,"destination":"moved"}));
+    req(&reader, "PATCH", "/api/entry", rename.clone()).error(403);
+    ok(req(&owner, "PATCH", "/api/entry", rename));
+    let doc = |note| req(&reader, "GET", &format!("/api/document?id={note}"), None);
+    assert_eq!(ok(doc(&edit))["path"], "moved/edit.md");
+    assert_eq!(ok(doc(&shared))["path"], "moved/restricted/n.md");
+    req(&reader, "GET", &format!("/assets?id={pdf}"), None).error(403);
+    let bin = ok(req(
+        &owner,
+        "DELETE",
+        "/api/entry",
+        Some(json!({"id":scope})),
+    ));
+    w.write("moved/replacement.md", "not shared");
+    let replacement = id("moved/replacement.md", "document");
+    doc(&replacement).error(403);
+    let restore = || {
+        req(
+            &owner,
+            "POST",
+            "/api/trash/restore",
+            Some(json!({"id":bin["id"]})),
+        )
+    };
+    restore().error(409);
+    fs::remove_dir_all(w.root.join("moved")).unwrap();
+    ok(restore());
+    assert_eq!(ok(doc(&edit))["content"], "editable");
+    doc(&shared).error(403); // Recycling still revokes explicit page and public-link grants.
+    req(&reader, "GET", &format!("/assets?id={pdf}"), None).error(403);
+    let rules = ok(req(&owner, "GET", "/api/projects", None))[0]["folders"].clone();
+    assert_eq!(rules, json!({"moved":"edit","moved/restricted":"private"}));
+}

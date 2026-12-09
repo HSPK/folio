@@ -188,7 +188,6 @@ export function SettingsDialog() {
               </section>
               <section class="settings-panel" data-settings-panel="library" hidden>
                 <h3>Project files</h3>
-                <p class="settings-note">Only the image folder varies by project.</p>
                 <div class="setting-card">
                   <span id="settings-library-label">Current folder</span>
                   <output id="settings-library-root"></output>
@@ -284,7 +283,6 @@ export function SettingsDialog() {
                   <span>Open sidebar by default</span>
                   <input id="settings-sidebar-open" type="checkbox" />
                 </label>
-                <p class="settings-note">Your last sidebar choice is remembered on this device.</p>
               </section>
               <section class="settings-panel" data-settings-panel="performance" hidden>
                 <h3>Advanced performance tuning</h3>

@@ -47,7 +47,6 @@ export function openColumnMenu(
     title = document.createElement("strong");
   heading.className = "sheet-filter-heading";
   title.textContent = name;
-  title.title = name;
   const dismiss = createButton({
     label: "Close filter",
     icon: "x",
@@ -182,7 +181,6 @@ export function openColumnMenu(
           const title = document.createElement("span"),
             total = document.createElement("small");
           title.textContent = entry.text || "(Blank)";
-          title.title = title.textContent;
           total.textContent = String(entry.count);
           label.append(checkbox, title, total);
           return label;

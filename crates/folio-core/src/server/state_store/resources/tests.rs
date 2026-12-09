@@ -29,6 +29,29 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn rule_ids_skip_retired_and_foreign_paths_without_registering_missing_resources() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let project = store.project("first");
+    let folder = project.identify("Team", ResourceKind::Directory).unwrap();
+    project.identify("old.md", ResourceKind::Document).unwrap();
+    project.retire_resource("old.md").unwrap();
+    store
+        .project("second")
+        .identify("other.md", ResourceKind::Document)
+        .unwrap();
+    let revision = project.identity_revision().unwrap();
+    assert_eq!(
+        project
+            .active_rule_ids(&["old.md", "other.md", "missing.md", "Team"])
+            .unwrap(),
+        vec![(folder.path, folder.id, ResourceKind::Directory)]
+    );
+    assert_eq!(project.identity_revision().unwrap(), revision);
+    assert!(project.resource_at_path("old.md", false).unwrap().is_none());
+}
+
+#[test]
 fn ids_are_persistent_scoped_and_not_derived_from_path_or_content() {
     let fixture = Fixture::new();
     let store = fixture.open();

@@ -42,6 +42,16 @@ projection update rather than an undoable user action.
 history. At collaboration handoff, `adoptSoloHistory` accepts a matching pristine
 room seed; subsequent peer changes rebase the solo history, never enter it.
 
+In an active room, Source and Compare use a CodeMirror viewport from 32 KiB,
+instead of relaying each peer edit through a full native textarea layout.
+The handoff keeps the current selection, scroll and history. Editor transactions
+carry their exact UTF-16 change ranges to Y.Text; incoming Y.Text deltas and
+the resolved local selection are applied together without entering local undo.
+Room snapshots, missed baselines and native input without ranges still reconcile
+against the full text. Leaving a room does not remount an active writing surface.
+From `web`, run `FOLIO_BENCH_PEERS=1 npx playwright test -g 'collaboration benchmark'`
+to measure input-to-peer delivery with two and four authenticated browser contexts.
+
 The Live adapter's `clear()` unloads the current document while retaining reusable
 tools. Call the idempotent, terminal `destroy()` when removing its host: it releases
 the editor session, global listeners, observers, timers, and floating UI, including
@@ -63,6 +73,13 @@ as literal Markdown. The whole replacement document must pass the same proof.
 Edit a preserved block in Source; other blocks remain editable in Live. When
 block boundaries cannot be matched or the proof still fails, the host falls
 back to Source without retaining the rejected ProseMirror view.
+
+For remote typing, Live can reuse a proven body when only one blank-line-isolated,
+single-line paragraph changes. Both versions must be unmarked literal text in a
+small syntax-free alphabet. The text step updates the original Markdown ranges
+without entering local undo; ordinary local typing can retain the same proof.
+Structural edits, uncertain local models, pending image uploads and history
+replay still use the full projection.
 
 `createInlineEditor` accepts an optional `transformUrl(url, documentPath)` callback.
 Hosts can use it to scope rendered attachment and note links to a project without

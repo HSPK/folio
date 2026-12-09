@@ -1,10 +1,10 @@
-use super::room::{Event, MAX_STATE, Room, document, normalize};
+use super::room::{Event, MAX_STATE, Room, RoomState, document, normalize};
 use crate::server::{ApiError, AppState};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use yrs::{ReadTxn, StateVector, Text, Transact, Update, updates::decoder::Decode};
+use yrs::{GetString, ReadTxn, Text, Transact, Update, updates::decoder::Decode};
 
 impl Room {
     /// Import external writes once per clean room, not once per connected peer.
@@ -33,7 +33,7 @@ impl Room {
             candidate
                 .transact_mut()
                 .apply_update(
-                    Update::decode_v1(&self.snapshot())
+                    Update::decode_v1(self.state.snapshot())
                         .map_err(|e| ApiError::internal(e.to_string()))?,
                 )
                 .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -64,24 +64,26 @@ impl Room {
                     shared.insert(&mut txn, pos, insert);
                 }
             }
-            let snapshot = candidate
-                .transact()
-                .encode_state_as_update_v1(&StateVector::default());
-            if snapshot.len() > MAX_STATE {
+            let update = changed.then(|| candidate.transact().encode_state_as_update_v1(&vector));
+            let text = shared.get_string(&candidate.transact());
+            let next = RoomState::from_doc(candidate, text);
+            if next.snapshot().len() > MAX_STATE {
                 return Err(ApiError::too_large("Collaborative history limit reached."));
             }
             if let Some(store) = &self.store {
-                store.checkpoint_room(&self.id, &snapshot, &disk, "")?;
+                store.checkpoint_room(&self.id, next.snapshot(), &disk, "")?;
             }
-            let update = candidate.transact().encode_state_as_update_v1(&vector);
-            self.doc = candidate;
+            self.state = next;
             self.saved = Arc::new(disk);
             self.failed = false;
             self.pending_bytes = 0;
             self.pending_updates = 0;
             self.actors.clear();
-            if changed {
-                let _ = self.events.send(Event::Update(Arc::from(update)));
+            if let Some(update) = update {
+                let _ = self.events.send(Event::Update {
+                    sender: None,
+                    packet: super::transport::packet(&update),
+                });
             }
             let _ = self.events.send(Event::Saved(self.saved.clone()));
         }

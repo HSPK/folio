@@ -119,7 +119,6 @@ function mathNodeView(
     output.contentEditable = "false";
     output.tabIndex = 0;
     output.setAttribute("role", "button");
-    output.title = "Click or press Enter to edit this formula";
     const source: HTMLElement = document.createElement(block ? "code" : "span");
     source.className = "folio-math-source";
     source.dataset.mathSource = "";

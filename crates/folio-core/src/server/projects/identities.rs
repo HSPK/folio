@@ -1,10 +1,38 @@
 use super::{ApiError, Project, Registry, Sharing, Summary};
-use crate::server::state_store::resources::validate_id;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::server::state_store::resources::{ResourceKind, validate_id};
+use std::collections::BTreeMap;
 
 impl Project {
     pub(super) fn summary(&self, id: &str, user: &str) -> Summary {
         let owned = self.owned(user);
+        let pages: BTreeMap<_, _> = self
+            .pages
+            .iter()
+            .filter(|(_, level)| owned || **level != Sharing::Private)
+            .map(|(path, level)| (path.clone(), *level))
+            .collect();
+        let mut folders: BTreeMap<_, _> = self
+            .folders
+            .iter()
+            .filter(|(_, level)| owned || **level != Sharing::Private)
+            .map(|(path, level)| (path.clone(), *level))
+            .collect();
+        if !owned && folders.len() < self.folders.len() {
+            // A private breadcrumb can expose a shared descendant, not create rights on its parent.
+            for path in pages.keys().chain(
+                self.folders
+                    .iter()
+                    .filter_map(|(p, level)| (*level != Sharing::Private).then_some(p)),
+            ) {
+                let mut ancestor = path.as_str();
+                while let Some((parent, _)) = ancestor.rsplit_once('/') {
+                    if self.folders.get(parent) == Some(&Sharing::Private) {
+                        folders.entry(parent.to_owned()).or_insert(Sharing::Private);
+                    }
+                    ancestor = parent;
+                }
+            }
+        }
         Summary {
             code: String::new(),
             id: id.into(),
@@ -14,13 +42,10 @@ impl Project {
             root: owned.then(|| self.root.clone()),
             shared: self.shared,
             access: self.permission(user, None),
-            pages: self
-                .pages
-                .iter()
-                .filter(|(path, _)| owned || self.permission(user, Some(path)) != Sharing::Private)
-                .map(|(path, level)| (path.clone(), *level))
-                .collect(),
+            pages,
             document_ids: BTreeMap::new(),
+            folders,
+            folder_ids: BTreeMap::new(),
             image_directory: self.image_directory.clone(),
             public_links: if owned {
                 self.public_links
@@ -47,22 +72,45 @@ impl Registry {
         } else {
             self.storage()?.page_code("p", id)?
         };
-        let documents = summary
-            .pages
-            .keys()
-            .chain(summary.public_links.keys())
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        let resources = self.storage()?.project(id).identify_many(
-            &documents
-                .into_iter()
-                .map(|path| Ok((path.clone(), super::files::panels::share_kind(&path)?)))
-                .collect::<Result<Vec<_>, ApiError>>()?,
-        )?;
-        summary.document_ids = resources
-            .into_iter()
-            .map(|resource| (resource.path, resource.id))
-            .collect();
+        // A public link always has a matching explicit page rule (validated on load).
+        let mut paths: Vec<_> = summary.pages.keys().map(String::as_str).collect();
+        if summary.owned {
+            paths.extend(summary.folders.keys().map(String::as_str));
+        }
+        if paths.is_empty() {
+            return Ok(summary);
+        }
+        let store = self.storage()?.project(id);
+        for (path, resource, kind) in store.active_rule_ids(&paths)? {
+            if kind == ResourceKind::Directory && summary.folders.contains_key(&path) {
+                summary.folder_ids.insert(path, resource);
+            } else if summary.pages.contains_key(&path)
+                && super::files::panels::share_kind(&path)? == kind
+            {
+                summary.document_ids.insert(path, resource);
+            }
+        }
+        // Catalogs predating resource IDs may still contain path-only document rules.
+        if summary.owned && summary.document_ids.len() != summary.pages.len() {
+            let root = super::files::Root::open(&project.root)?;
+            let mut legacy = Vec::new();
+            for path in summary.pages.keys() {
+                if summary.document_ids.contains_key(path) {
+                    continue;
+                }
+                let kind = super::files::panels::share_kind(path)?;
+                if let Some(old) = store.resource_at_path(path, true)? {
+                    if old.kind == kind && old.deleted {
+                        summary.document_ids.insert(path.clone(), old.id);
+                    }
+                } else if root.canonical_file_path(path).as_deref().ok() == Some(path.as_str()) {
+                    legacy.push((path.clone(), kind));
+                }
+            }
+            for resource in store.identify_many(&legacy)? {
+                summary.document_ids.insert(resource.path, resource.id);
+            }
+        }
         Ok(summary)
     }
 

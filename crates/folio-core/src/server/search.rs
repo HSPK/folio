@@ -11,6 +11,7 @@ use std::{
 
 use super::{
     ApiError, AppState, Library, Work,
+    projects::ProjectLabel,
     routes::{blocking, json_error},
     state_store::search::{Field, Found},
 };
@@ -126,11 +127,6 @@ pub(super) struct Results {
     cursor: usize,
     projects: Vec<ProjectLabel>,
 }
-#[derive(Serialize)]
-struct ProjectLabel {
-    id: String,
-    name: String,
-}
 
 fn hidden_patterns(patterns: &[String]) -> Result<Vec<regex::Regex>, ApiError> {
     patterns
@@ -199,24 +195,7 @@ pub(super) async fn search(
             .projects
             .as_ref()
             .ok_or_else(|| ApiError::forbidden("Projects are unavailable."))?;
-        let visible = registry.list(&user)?;
-        if query
-            .project
-            .as_ref()
-            .is_some_and(|id| !visible.iter().any(|project| project.id == *id))
-        {
-            return Err(ApiError::forbidden(
-                "This project is not available to search.",
-            ));
-        }
-        let projects = visible
-            .into_iter()
-            .filter(|project| query.project.as_ref().is_none_or(|id| *id == project.id))
-            .map(|project| ProjectLabel {
-                id: project.id,
-                name: project.name,
-            })
-            .collect::<Vec<_>>();
+        let projects = registry.search_labels(&user, query.project.as_deref())?;
         let mut scopes = BTreeMap::new();
         let mut warnings = Vec::new();
         for project in &projects {

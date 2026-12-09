@@ -19,6 +19,7 @@
 .folio-source-surface .cm-content:focus-visible { outline: none; box-shadow: none; }
 .folio-source-surface .cm-scroller {
   overflow: auto;
+  overscroll-behavior: none;
   font-family: inherit;
   line-height: var(--document-line-height, 1.8);
   scrollbar-width: thin;
@@ -31,7 +32,19 @@
 }
 .folio-source-surface .cm-line { padding: 0; }
 .folio-code-source { height: 100%; }
-.folio-code-source .cm-content { padding: var(--document-top, 16px) var(--document-gutter, 24px) 24px; }
+.folio-code-source .cm-editor { font-size: 13.5px; }
+.folio-code-source .cm-scroller { line-height: 1.65; }
+.folio-code-source .cm-gutters {
+  padding-top: 16px;
+  padding-bottom: 24px;
+  border-right: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: transparent;
+  color: color-mix(in srgb, var(--muted) 60%, transparent);
+  font-size: 12px;
+  user-select: none;
+}
+.folio-code-source .cm-lineNumbers .cm-gutterElement { min-width: 44px; padding: 0 12px 0 16px; }
+.folio-code-source .cm-content { padding: 16px 24px 24px 12px; }
 .folio-source-surface .cm-cursor { border-left-color: var(--text); }
 .folio-source-surface .cm-selectionBackground,
 .folio-source-surface .cm-content ::selection {

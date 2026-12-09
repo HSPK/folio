@@ -147,6 +147,11 @@ pub(in crate::server) enum Action {
         reset_link: bool,
         public_options: Option<super::shares::PublicOptions>,
     },
+    Folder {
+        id: String,
+        folder: String,
+        permission: super::folders::FolderPermission,
+    },
     PublicOptions {
         id: String,
         document: String,
@@ -185,6 +190,11 @@ pub(in crate::server) async fn manage(
     blocking(state, work, move |state, work| {
         let registry = registry(state)?;
         match action {
+            Action::Folder {
+                id,
+                folder,
+                permission,
+            } => registry.folder_permission(&id, &user, &folder, permission),
             Action::RevokePublic { id, document } => {
                 registry.revoke_public(&id, &user.username, &document)
             }
@@ -313,6 +323,7 @@ fn create(
                 root,
                 shared: Sharing::Private,
                 pages: Default::default(),
+                folders: Default::default(),
                 attachments: Default::default(),
                 image_directory: super::default_image_directory(),
                 public_links: Default::default(),

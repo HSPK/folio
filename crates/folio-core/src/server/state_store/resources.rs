@@ -162,6 +162,32 @@ impl Store {
 }
 
 impl ProjectStore {
+    pub(in crate::server) fn active_rule_ids(
+        &self,
+        paths: &[&str],
+    ) -> Result<Vec<(String, String, ResourceKind)>, ApiError> {
+        let paths = serde_json::to_string(paths).map_err(|e| ApiError::internal(e.to_string()))?;
+        self.store.with_read(|db| {
+            let mut query = db
+                .prepare_cached(
+                    "SELECT r.path,r.id,r.kind FROM json_each(?2) AS p CROSS JOIN resources AS r
+                 WHERE r.project=?1 AND r.path=p.value AND r.deleted=0",
+                )
+                .map_err(db_error)?;
+            let rows = query
+                .query_map(params![self.project, paths], |r| {
+                    Ok((r.get(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                })
+                .map_err(db_error)?;
+            rows.map(|row| {
+                let (path, id, kind) = row.map_err(db_error)?;
+                validate_id(&id)?;
+                Ok((path, id, ResourceKind::parse(&kind)?))
+            })
+            .collect()
+        })
+    }
+
     pub(in crate::server) fn resource_with_revision(
         &self,
         id: &str,

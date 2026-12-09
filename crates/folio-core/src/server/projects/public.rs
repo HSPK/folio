@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
-use super::{Access, ApiError, Project, Registry, Sharing, Summary, files, hex};
+use super::{Access, ApiError, Catalog, Project, Registry, Sharing, Summary, files, hex};
 use crate::server::{AppState, Work, routes::blocking};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -150,13 +150,20 @@ impl MissBudget {
 }
 
 impl Registry {
-    fn public_project(&self, fingerprint: &str) -> Result<(String, String, Project), ApiError> {
-        let catalog = self.load()?.ok_or_else(invalid_link)?;
+    fn public_catalog(&self) -> Result<Arc<Catalog>, ApiError> {
+        self.load()?.ok_or_else(invalid_link)
+    }
+
+    fn public_project<'a>(
+        &self,
+        catalog: &'a Catalog,
+        fingerprint: &str,
+    ) -> Result<(&'a str, &'a str, &'a Project), ApiError> {
         let (id, path) = catalog
             .public_index
             .get(fingerprint)
             .ok_or_else(invalid_link)?;
-        let project = catalog.projects.get(id).cloned().ok_or_else(invalid_link)?;
+        let project = catalog.projects.get(id).ok_or_else(invalid_link)?;
         let link = project.public_links.get(path).ok_or_else(invalid_link)?;
         let resource = self
             .storage()?
@@ -166,23 +173,24 @@ impl Registry {
             return Err(invalid_link());
         }
         let time = crate::server::state_store::now()?;
-        if project
-            .public_links
-            .get(path)
-            .and_then(|link| link.expires_at)
-            .is_some_and(|deadline| deadline <= time)
-        {
+        if link.expires_at.is_some_and(|deadline| deadline <= time) {
             return Err(ApiError::forbidden("This public link has expired."));
         }
-        Ok((id.clone(), path.clone(), project))
+        Ok((id, path, project))
     }
 
-    pub(super) fn guest_project(&self, id: &str, guest: &GuestGrant) -> Result<Project, ApiError> {
-        let (current_id, path, project) = self.public_project(&guest.digest)?;
+    pub(super) fn with_guest_project<T>(
+        &self,
+        id: &str,
+        guest: &GuestGrant,
+        operation: impl FnOnce(&Project) -> Result<T, ApiError>,
+    ) -> Result<T, ApiError> {
+        let catalog = self.public_catalog()?;
+        let (current_id, path, project) = self.public_project(&catalog, &guest.digest)?;
         if current_id != id || path != guest.path {
             return Err(invalid_link());
         }
-        let link = project.public_links.get(&path).ok_or_else(invalid_link)?;
+        let link = project.public_links.get(path).ok_or_else(invalid_link)?;
         if link.password_hash.is_some()
             && guest
                 .credential
@@ -203,7 +211,7 @@ impl Registry {
                 "A share password is required.",
             ));
         }
-        Ok(project)
+        operation(project)
     }
 
     fn resolve_public(
@@ -217,22 +225,21 @@ impl Registry {
         {
             return Err(invalid_link());
         }
-        let (id, path, project) = self.public_project(&digest(token))?;
-        let link = project.public_links.get(&path).ok_or_else(invalid_link)?;
+        let catalog = self.public_catalog()?;
+        let (id, path, project) = self.public_project(&catalog, &digest(token))?;
+        let link = project.public_links.get(path).ok_or_else(invalid_link)?;
         // Long and short URLs share grants, expiry, revocation and visitor cookies.
         let fingerprint = digest(&link.token);
-        let library = self.library(&id, &project)?;
+        let library = self.library(id, project)?;
         let credential =
             crate::server::security::cookie_value(headers, &visitor_cookie(&fingerprint))
                 .map(str::to_owned);
         let visitor = credential
             .as_ref()
             .map(|token| {
-                self.storage()?.project(&id).visitor(
-                    token,
-                    &fingerprint,
-                    &link.password_signature(),
-                )
+                self.storage()?
+                    .project(id)
+                    .visitor(token, &fingerprint, &link.password_signature())
             })
             .transpose()?
             .flatten();
@@ -246,13 +253,13 @@ impl Registry {
         );
         Ok(Access {
             registry: self.clone(),
-            id,
+            id: id.into(),
             library,
             username: String::new(),
             identity: String::new(),
             guest: Some(GuestGrant {
                 digest: fingerprint,
-                path,
+                path: path.into(),
                 credential,
                 visitor,
                 principal,
@@ -504,9 +511,10 @@ pub(in crate::server) async fn session(
     let (session, cookie) = blocking(state, work, move |state, _| {
         let access = state.access.as_ref().ok_or_else(invalid_link)?;
         let guest = access.guest.as_ref().ok_or_else(invalid_link)?;
-        let (id, path, project) = access.registry.public_project(&guest.digest)?;
-        let link = project.public_links.get(&path).ok_or_else(invalid_link)?;
-        let store = access.registry.storage()?.project(&id);
+        let catalog = access.registry.public_catalog()?;
+        let (id, path, project) = access.registry.public_project(&catalog, &guest.digest)?;
+        let link = project.public_links.get(path).ok_or_else(invalid_link)?;
+        let store = access.registry.storage()?.project(id);
         let existing = guest
             .credential
             .as_ref()
@@ -542,14 +550,14 @@ pub(in crate::server) async fn session(
                 ));
             }
         }
-        let file = !files::is_markdown(&path);
+        let file = !files::is_markdown(path);
         let resource_id = if file {
-            state.root.canonical_file_path(&path)?;
+            state.root.canonical_file_path(path)?;
             link.resource.clone().ok_or_else(invalid_link)?
         } else {
             state
                 .root
-                .source_document(&path)?
+                .source_document(path)?
                 .id
                 .ok_or_else(|| ApiError::internal("This document has no resource identity."))?
         };
@@ -570,8 +578,8 @@ pub(in crate::server) async fn session(
                 code: Some(link.code.clone()),
                 recovery_key: Some(link.token.clone()),
                 id: Some(resource_id),
-                project: Some(id),
-                path: Some(path),
+                project: Some(id.into()),
+                path: Some(path.into()),
                 writable: !file && link.access == Sharing::Edit,
                 password_required: false,
             },

@@ -1,11 +1,13 @@
-import { parseBody } from "./markdown.ts";
+import { changedRange, parseBody } from "./markdown.ts";
 import { normalizeSerializedBody } from "./roundtrip.ts";
 import type { Node as ProseNode } from "@milkdown/prose/model";
+import type { Transaction } from "@milkdown/prose/state";
 import type { Root } from "mdast";
 import type { Processor } from "unified";
 import type { CachedBody, ProseNodeJSON, TextSelectionRange } from "./types/editor.ts";
 import { markdownChildren, type MarkdownNode } from "./types/markdown.ts";
 import { childFragment } from "./prose-content.ts";
+import { writingTree } from "./writing-gaps.ts";
 
 // Other block types can depend on document-level serialization context.
 const independentBlock = (node: ProseNode) => ["paragraph", "heading", "image_block"].includes(node.type.name);
@@ -122,9 +124,57 @@ function blockRanges(document: ProseNode, tree: Root, source: string) {
     const to = block.position?.end.offset;
     if (typeof from !== "number" || typeof to !== "number" || !Number.isInteger(from) || !Number.isInteger(to))
       return null;
+    if (from < (ranges.at(-1)?.to ?? 0) || to < from || to > source.length) return null;
     ranges.push({ from, to });
   }
   return ranges;
+}
+
+// A deliberately small Markdown language: one unindented, nonempty line of
+// prose, with no possible inline delimiters, escapes, references or HTML. Of
+// the remaining punctuation, "." can start a GFM www link or an ordered list.
+const plainLine = (text: string) =>
+  text.length <= 4096 &&
+  /^[\p{L}\p{N}\p{Extended_Pictographic}][\p{L}\p{M}\p{N}\p{Extended_Pictographic} ,.!?:;'’。，！？；：、-]*$/u.test(
+    text,
+  ) &&
+  !text.endsWith(" ") &&
+  !/www\.|^\d+\.(?: |$)/i.test(text);
+
+function plainBlock(node: ProseNode, source: string, range: TextSelectionRange) {
+  const { from, to } = range;
+  const text = node.firstChild;
+  return (
+    node.type.name === "paragraph" &&
+    node.childCount === 1 &&
+    text?.isText === true &&
+    !text.marks.length &&
+    text.text?.length === to - from &&
+    plainLine(text.text) &&
+    source.startsWith(text.text, from) &&
+    (from === 0 || source.endsWith("\n\n", from)) &&
+    (to === source.length || source.startsWith("\n\n", to) || (to === source.length - 1 && source[to] === "\n"))
+  );
+}
+
+function rangeIndex(ranges: TextSelectionRange[], offset: number) {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (ranges[middle].to < offset) low = middle + 1;
+    else high = middle;
+  }
+  return low < ranges.length && ranges[low].from <= offset ? low : -1;
+}
+
+function shiftTail(ranges: TextSelectionRange[], from: number, delta: number) {
+  // Don't rebuild tens of thousands of untouched ranges on each keystroke.
+  if (delta)
+    for (let i = from; i < ranges.length; ++i) {
+      ranges[i].from += delta;
+      ranges[i].to += delta;
+    }
 }
 
 export function createBodySerializer({
@@ -141,10 +191,22 @@ export function createBodySerializer({
   let previous: ProseNode;
   let current: string;
   let ranges: TextSelectionRange[] | null;
+  let proven = false;
+  // reset is only called with a whole-document proof (initial load, history
+  // baseline or full remote parse). Unprojected empty paragraphs need that
+  // full remote path once before we may reuse their model.
   const reset = (document: ProseNode, source: string, tree = parseBody(source)) => {
     previous = document;
     current = source;
     ranges = blockRanges(document, tree, source);
+    proven = !!ranges && writingTree(tree, source) === tree;
+  };
+  const plainAt = (doc: ProseNode, source: string, offset: number) => {
+    if (!proven || !ranges || previous !== doc || source !== current) return null;
+    const index = rangeIndex(ranges, offset);
+    if (index < 0 || !plainBlock(doc.child(index), source, ranges[index])) return null;
+    const range = ranges[index];
+    return { index, range, base: doc.resolve(0).posAtIndex(index) + 1 - range.from };
   };
   reset(document, source, tree);
   return {
@@ -152,6 +214,32 @@ export function createBodySerializer({
     /** Where one top-level block sits in `source`, when that is the text this serializer last produced. */
     blockRange(document: ProseNode, source: string, index: number) {
       return ranges && document === previous && source === current ? (ranges[index] ?? null) : null;
+    },
+    plainPosition(document: ProseNode, source: string, offset: number) {
+      const block = plainAt(document, source, offset);
+      return block ? block.base + offset : null;
+    },
+    // Both sides must be the same isolated paragraph of literal, unmarked
+    // text. The common prefix/suffix prove every other source byte unchanged.
+    // Advance the serializer *with* the transaction, before dispatch callbacks.
+    applyPlainRemote(tr: Transaction, source: string, next: string) {
+      if (!proven || !ranges || tr.doc !== previous || current !== source) return false;
+      const { fromA, toA, toB } = changedRange(source, next);
+      const block = plainAt(previous, source, fromA);
+      if (!block) return false;
+      const { index, range, base } = block;
+      const delta = next.length - source.length;
+      if (toA > range.to || !plainLine(next.slice(range.from, range.to + delta))) return false;
+      // Replacing half of a shared surrogate pair is not a valid text step.
+      if (/[\uDC00-\uDFFF]/.test(source[fromA] ?? "") || /[\uDC00-\uDFFF]/.test(source[toA] ?? "")) return false;
+      const text = next.slice(fromA, toB);
+      if (text) tr.replaceWith(base + fromA, base + toA, previous.type.schema.text(text));
+      else tr.delete(base + fromA, base + toA);
+      previous = tr.doc;
+      current = next;
+      range.to += delta;
+      shiftTail(ranges, index + 1, delta);
+      return true;
     },
     serialize(next: ProseNode) {
       if (next === previous) return current;
@@ -192,14 +280,19 @@ export function createBodySerializer({
           const start = ranges[from].from;
           const end = ranges[endA - 1].to;
           const delta = replacement.length - (end - start);
+          // A successful serialization alone is not a proof that reparsing
+          // recreates the model. Only carry the proof through the same narrow
+          // literal substitution used for remote text.
+          proven =
+            proven &&
+            endA === from + 1 &&
+            endB === endA &&
+            previous.sameMarkup(next) &&
+            previous.child(from).sameMarkup(next.child(from)) &&
+            plainBlock(previous.child(from), current, ranges[from]) &&
+            plainBlock(next.child(from), replacement, { from: 0, to: replacement.length });
           current = current.slice(0, start) + replacement + current.slice(end);
-          // Shift the untouched tail in place: a long note has tens of thousands of blocks, and
-          // rebuilding their ranges on every keystroke would feed the garbage collector for nothing.
-          if (delta)
-            for (let index = endA; index < ranges.length; index += 1) {
-              ranges[index].from += delta;
-              ranges[index].to += delta;
-            }
+          shiftTail(ranges, endA, delta);
           ranges.splice(
             from,
             endA - from,
@@ -210,7 +303,10 @@ export function createBodySerializer({
         }
       }
       const serialized = normalizeSerializedBody(serialize_fn(next), next);
-      reset(next, serialized);
+      previous = next;
+      current = serialized;
+      ranges = blockRanges(next, parseBody(serialized), serialized);
+      proven = false;
       return current;
     },
   };

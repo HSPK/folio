@@ -40,6 +40,15 @@ pub(super) fn assign(db: &Connection, kind: &str, id: &str) -> Result<String, Ap
 
 impl Store {
     pub(in crate::server) fn page_code(&self, kind: &str, id: &str) -> Result<String, ApiError> {
+        if let Some(code) = self.with_read(|db| {
+            db.prepare_cached("SELECT code FROM page_codes WHERE kind=?1 AND identity=?2")
+                .map_err(db_error)?
+                .query_row([kind, id], |row| row.get(0))
+                .optional()
+                .map_err(db_error)
+        })? {
+            return Ok(code);
+        }
         self.with(|db| assign(db, kind, id))
     }
 

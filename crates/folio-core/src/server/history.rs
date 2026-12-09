@@ -12,7 +12,7 @@ use super::{
     state_store::{ProjectStore, Revision, RevisionContent, TrashEntry},
 };
 
-impl Library {
+impl AppState {
     pub(super) fn save_recorded(
         &self,
         path: &str,
@@ -29,6 +29,9 @@ impl Library {
                     "The document changed before saving. Reload its current version.",
                 ));
             }
+            if let Some(access) = &self.access {
+                access.remember_private_assets(path, &original.content, content)?;
+            }
             store.record(&original, "Disk", "baseline")?;
         }
         let saved = if kind == "restore" {
@@ -38,7 +41,9 @@ impl Library {
         };
         Ok(self.record_saved(saved, actor, kind))
     }
+}
 
+impl Library {
     pub(super) fn record_saved(
         &self,
         mut document: files::Document,

@@ -169,9 +169,6 @@ export function initializePreferencesSettings(): void {
 export function visibleLibraryFiles() {
   return libraryCatalog.files.filter((file) => !settingsState.hiddenPath(file.path));
 }
-export function visibleLibraryDirectories() {
-  return libraryCatalog.directories.filter((directory) => !settingsState.hiddenPath(directory.path));
-}
 function selectSettingsTab(tab: string): void {
   if (!settingsState.settingsSectionOptions.has(tab)) throw new Error(`Unknown settings section: ${tab}`);
   if (tab === "users" && authenticationSession.user?.role !== "admin") tab = "editor";
@@ -277,8 +274,6 @@ function filterSettings(): void {
 }
 function updateCommandShortcut(value: string): void {
   appState.commandShortcut = value === "primary-shift-p" ? value : "primary-k";
-  element("command-palette-open").title =
-    `Commands (${primaryShortcut(appState.commandShortcut === "primary-shift-p" ? "Shift+P" : "K")})`;
   requiredQuery(element("command-palette-open"), "kbd", HTMLElement).textContent = primaryShortcut(
     appState.commandShortcut === "primary-shift-p" ? "Shift+P" : "K",
   );

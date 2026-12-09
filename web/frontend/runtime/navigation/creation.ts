@@ -7,6 +7,7 @@ import { projectModel } from "../../state/projects";
 import {
   makeNoteUrl,
   noteName,
+  parentDirectory,
   validateNewDirectoryPath,
   validateNewNotePath,
   type DocumentPayload,
@@ -23,7 +24,7 @@ import { collaboration } from "../collaboration/collaboration";
 import { noteVisited } from "../workspace/workspace";
 import { currentResourceId } from "../documents/resources";
 import { duplicatePanelFile } from "./file-actions";
-import { projectCanCreate } from "../projects/permissions";
+import { projectCanCreate, projectCanCreateAt } from "../projects/permissions";
 import { refreshFiles, renderFiles, updateFileSelection } from "./library";
 import { closeFileContextMenu } from "./files";
 
@@ -53,7 +54,7 @@ export const nameTaken = (path: string, key?: string) =>
   libraryView.pending.some((e) => e.key !== key && joined(e.parent, e.name) === path);
 
 export function createTreeEntry(kind: PendingEntry["kind"], parent = "") {
-  if (!projectCanCreate() || !appState.currentRoot || !libraryCatalog.loaded) return;
+  if (!projectCanCreate(parent) || !appState.currentRoot || !libraryCatalog.loaded) return;
   closeFileContextMenu(false);
   closeMenus();
   if (document.body.dataset.sidebar === "closed") setSidebar(true);
@@ -68,14 +69,14 @@ export function createTreeEntry(kind: PendingEntry["kind"], parent = "") {
 }
 
 export function duplicateTreeFile(path: string) {
-  if (!projectCanCreate() || !libraryCatalog.loaded) return;
+  const parent = parentDirectory(path);
+  if (!projectCanCreate(parent) || !libraryCatalog.loaded) return;
   closeFileContextMenu(false);
   if (!/\.(md|markdown)$/i.test(path)) {
     void duplicatePanelFile(path);
     return;
   }
   const id = currentResourceId(path);
-  const parent = path.slice(0, Math.max(0, path.lastIndexOf("/")));
   const stem = noteName(path),
     ext = path.slice(path.lastIndexOf("."));
   let name = `${stem} copy${ext}`;
@@ -192,6 +193,7 @@ export function finishTreeName(input: HTMLInputElement, restoreFocus: boolean, c
     const path = joined(parent, name);
     (kind === "file" ? validateNewNotePath : validateNewDirectoryPath)(path);
     if (nameTaken(path, key)) throw new Error("Name already exists");
+    if (!projectCanCreateAt(path)) throw new Error("Cannot create here");
   } catch (cause) {
     libraryModel.updatePending(key, { phase: "failed", error: errorContext(cause).message });
     return;
@@ -232,7 +234,7 @@ function syncEntry(entry: PendingEntry, restoreFocus: boolean) {
   if (restoreFocus) row?.focus({ preventScroll: true });
   const completion = waitForConnection(owner.signal)
     .then(() => {
-      if (!current() || !projectCanCreate()) throw new Error("Project changed");
+      if (!current() || !projectCanCreateAt(path)) throw new Error("Cannot create here");
       return send();
     })
     .then(({ path: createdPath, doc }) => {

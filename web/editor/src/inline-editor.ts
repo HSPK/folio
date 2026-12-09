@@ -12,14 +12,15 @@ import type { EditorSession, InlineEditorOptions, MarkdownUrl, ProseNodeJSON } f
 import {
   hasMetadata,
   isReadySession,
-  sessionPositionMap as positionMap,
+  updateLocalBody,
+  sessionDocumentOffset,
   sessionSource as fullSource,
 } from "./editor-session.ts";
 import { createEditorAnalysis } from "./editor-analysis.ts";
 import { closestElement } from "./dom.ts";
 import { errorMessage } from "./errors.ts";
 import { Lifetime } from "../../shared/lifetime.ts";
-import { createOutlineExtractor, parseBody, unsupportedBody, documentOffset } from "./markdown.ts";
+import { createOutlineExtractor, parseBody, unsupportedBody } from "./markdown.ts";
 import { literalBlock, proveLiveBody } from "./literal-block.ts";
 import { createBodyCache, createBodySerializer, reuseParsedBody } from "./body-serialization.ts";
 import "./editor.css";
@@ -44,7 +45,7 @@ import { createImageFlowPlugins, imageSelectionAtPoint } from "./image-flow.ts";
 import { imageBoundarySelection, isImageNode } from "./image-model.ts";
 import { captureImagePreview, imagePreviewPlugin } from "./image-preview.ts";
 import { autoLinks } from "./auto-links.ts";
-import { createLinkTools, linkTitle } from "./links.ts";
+import { createLinkTools } from "./links.ts";
 import { createEditorViews } from "./editor-views.ts";
 import "./node-tools.css";
 import "./collaboration.css";
@@ -334,13 +335,9 @@ function createOwnedEditor(
               destroy: () => caret.destroy(),
               update(view, previous) {
                 caret.update(previous);
-                if (!isReadySession(state) || !active(state)) return;
+                if (!isReadySession(state) || !active(state) || state.applyingRemote) return;
                 if (!view.state.doc.eq(previous.doc)) {
-                  // History restores only the body baseline. Metadata is independent
-                  // and must survive a body undo, a save, or subsequent typing.
-                  state.bodySource = view.state.doc.eq(state.initialDoc)
-                    ? state.originalBody
-                    : state.bodySerializer.serialize(view.state.doc);
+                  updateLocalBody(state);
                   const depth = undoDepth(view.state);
                   onChange(
                     fullSource(state),
@@ -463,8 +460,7 @@ function createOwnedEditor(
       return true;
     }
     if (!isReadySession(state)) return false;
-    const map = positionMap(state, state.view);
-    const position = (offset: number) => documentOffset(map, offset - state.parts.bodyStart);
+    const position = (offset: number) => sessionDocumentOffset(state, state.view, offset - state.parts.bodyStart);
     const document = state.view.state.doc;
     const start = Math.max(0, Math.min(document.content.size, position(from)));
     const end = Math.max(0, Math.min(document.content.size, position(to)));
@@ -520,7 +516,6 @@ function createOwnedEditor(
         if (url) {
           if (node.getAttribute(attribute) !== url) node.setAttribute(attribute, url);
         } else if (node.hasAttribute(attribute)) node.removeAttribute(attribute);
-        if (node.tagName === "A") node.title = linkTitle(Boolean(url));
       }
       linkTools.refresh();
     },
@@ -536,11 +531,11 @@ function createOwnedEditor(
       if (changed) session?.refreshMetadata?.();
       if (session?.view) session.view.setProps({ editable: () => Boolean(session?.ready && !readOnly) });
     },
-    getSelection({ navigation = false } = {}) {
+    getSelection({ navigation = false, model = false } = {}) {
       if (!isReadySession(session)) return null;
       if (navigation && session.metadata?.navigation) return session.metadata.navigation;
       if (document.activeElement?.closest(".folio-metadata")) return null;
-      const selection = currentViewSelection(session.view);
+      const selection = model ? session.view.state.selection : currentViewSelection(session.view);
       return {
         from: sourcePosition(session, session.view, selection.anchor),
         to: sourcePosition(session, session.view, selection.head),
@@ -549,7 +544,7 @@ function createOwnedEditor(
     cursorRect(offset: number) {
       if (!isReadySession(session)) return null;
       if (offset < session.parts.bodyStart) return null;
-      const position = documentOffset(positionMap(session, session.view), offset - session.parts.bodyStart);
+      const position = sessionDocumentOffset(session, session.view, offset - session.parts.bodyStart);
       return session.view.coordsAtPos(Math.min(session.view.state.doc.content.size, position));
     },
     viewportRect() {
@@ -564,8 +559,11 @@ function createOwnedEditor(
       const scroll = root.querySelector<HTMLElement>("[data-editor-scroller]");
       if (!scroll) throw new Error("The formatted editor has no scroll container.");
       const top = scroll.scrollTop;
-      if (!replaceRemoteSource(session, source, resetHistory)) return false;
-      publishOutline(session);
+      const applied = replaceRemoteSource(session, source, resetHistory);
+      if (!applied) return false;
+      if (applied === "plain") scheduleOutline(session);
+      else publishOutline(session);
+      publishSelection(session);
       scroll.scrollTop = top;
       return true;
     },

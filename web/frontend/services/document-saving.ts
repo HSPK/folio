@@ -77,7 +77,7 @@ export function createDocumentSaver(ports: SavePorts) {
         if (verified.recorded) {
           accept(verified.recorded, verified.payload);
           unconfirmed = null;
-          if (!session.analyze(ports.text()).changed) {
+          if (!session.isDirty(ports.text())) {
             completed = true;
             return true;
           }
@@ -108,7 +108,7 @@ export function createDocumentSaver(ports: SavePorts) {
             if (verified.recorded) {
               completed = accept(verified.recorded, verified.payload);
               unconfirmed = null;
-              requested = session.analyze(ports.text()).changed;
+              requested = session.isDirty(ports.text());
               return completed;
             }
           } catch (cause) {
@@ -145,7 +145,7 @@ export function createDocumentSaver(ports: SavePorts) {
         requested ||= queue;
         return session.saving.completion;
       }
-      if (!session.analyze(ports.text()).changed) return Promise.resolve(true);
+      if (!session.isDirty(ports.text())) return Promise.resolve(true);
       if (unconfirmed?.id !== session.id || (unconfirmed && unconfirmed.snapshot.version !== session.current.version))
         unconfirmed = null;
       requested = false;

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use yrs::{GetString, ReadTxn, Transact, Update, updates::decoder::Decode};
 
-use super::room::{Room, document, normalize};
+use super::room::{Room, RoomState, document, normalize};
 use crate::server::{
     ApiError, files,
     state_store::{ProjectStore, StoredRoom},
@@ -54,7 +54,7 @@ impl super::Hub {
                 .lock()
                 .map_err(|_| ApiError::internal("The room is unavailable."))?;
             return Ok((!room.stopped && room.dirty && room.saved.id == disk.id)
-                .then(|| super::format::serialize(&room.saved.raw_content(), &room.text())));
+                .then(|| super::format::serialize(&room.saved.raw_content(), room.text())));
         }
         // A restarted service may have acknowledged edits that no tab has reopened yet.
         if let Some(store) = store {
@@ -130,8 +130,8 @@ impl Room {
             let changed = content != normalize(&stored.saved);
             if stored.version == room.saved.version || content == normalize(&room.saved.content) {
                 room.id = stored.id;
-                room.doc = restored;
                 room.dirty = content != normalize(&room.saved.content);
+                room.state = RoomState::from_doc(restored, content);
                 room.actors = stored
                     .updates
                     .iter()
@@ -161,7 +161,7 @@ impl Room {
         if let Some(store) = &self.store {
             store.checkpoint_room(
                 &self.id,
-                &self.snapshot(),
+                self.state.snapshot(),
                 &self.saved,
                 &self.actors.iter().cloned().collect::<Vec<_>>().join(", "),
             )?;

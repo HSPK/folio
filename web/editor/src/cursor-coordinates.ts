@@ -2,6 +2,7 @@ import { TextSelection } from "@milkdown/prose/state";
 import type { Selection } from "@milkdown/prose/state";
 import type { EditorView } from "@milkdown/prose/view";
 import { isElement } from "./dom.ts";
+import { createTextareaCaretGeometry } from "./textarea-caret-geometry.ts";
 
 interface SelectionView {
   state: { selection: Selection };
@@ -80,38 +81,11 @@ export function focusEditorView(view: EditorView, selection: Selection | null = 
 }
 
 export function textareaCursorRect(textarea: HTMLTextAreaElement, position: number) {
-  const bounds = textarea.getBoundingClientRect();
-  if (!bounds.width || !bounds.height) return null;
-  const style = getComputedStyle(textarea);
-  const mirror = document.createElement("div");
-  Object.assign(mirror.style, {
-    position: "fixed",
-    top: `${bounds.top}px`,
-    left: `${bounds.left}px`,
-    width: `${textarea.clientWidth}px`,
-    boxSizing: "border-box",
-    visibility: "hidden",
-    whiteSpace: textarea.wrap === "off" ? "pre" : "pre-wrap",
-    overflowWrap: "break-word",
-    font: style.font,
-    letterSpacing: style.letterSpacing,
-    tabSize: style.tabSize,
-    padding: style.padding,
-    border: "0",
-    pointerEvents: "none",
-  });
-  mirror.textContent = textarea.value.slice(0, position);
-  const span = document.createElement("span");
-  span.textContent = textarea.value.slice(position) || "\u200b";
-  mirror.append(span);
-  document.body.append(mirror);
+  const geometry = createTextareaCaretGeometry(textarea);
   try {
-    const rect = span.getClientRects()[0] ?? span.getBoundingClientRect();
-    const top = rect.top - textarea.scrollTop + textarea.clientTop;
-    const left = rect.left - textarea.scrollLeft + textarea.clientLeft;
-    return { top, bottom: top + parseFloat(style.lineHeight), left, right: left };
+    return geometry.measure([position], textarea.getBoundingClientRect(), false)[0];
   } finally {
-    mirror.remove();
+    geometry.destroy();
   }
 }
 export function lineColumn(source: string, position: number) {

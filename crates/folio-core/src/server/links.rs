@@ -186,6 +186,103 @@ fn relative(from: &str, target: &str) -> String {
         .join("/")
 }
 
+fn encode_link_path(path: &str, wiki: bool) -> String {
+    if wiki {
+        return path.to_owned();
+    }
+    const SAFE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'/')
+        .remove(b'.')
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'~');
+    percent_encoding::utf8_percent_encode(path, SAFE).to_string()
+}
+
+/// Rebase a relative link that escapes the workspace root so its depth stays accurate after moving folders.
+fn rebase_external_relative(
+    old_document: &str,
+    new_document: &str,
+    destination: &str,
+    wiki: bool,
+) -> Option<String> {
+    let old_depth = old_document.matches('/').count();
+    let new_depth = new_document.matches('/').count();
+    if old_depth == new_depth
+        || destination.is_empty()
+        || destination.trim() != destination
+        || destination.chars().any(char::is_control)
+        || destination.starts_with(['#', '/', '\\'])
+    {
+        return None;
+    }
+    let first_part = destination.split(['/', '?', '#']).next().unwrap_or("");
+    if first_part.contains(':') {
+        return None;
+    }
+    let fragment = destination
+        .split_once('#')
+        .map(|(_, fragment)| format!("#{fragment}"))
+        .unwrap_or_default();
+    let without_fragment = destination.split('#').next().unwrap_or("");
+    let query = without_fragment
+        .split_once('?')
+        .map(|(_, query)| format!("?{query}"))
+        .unwrap_or_default();
+    let raw_path = without_fragment.split('?').next().unwrap_or("");
+    let decoded = if wiki {
+        std::borrow::Cow::Borrowed(raw_path)
+    } else {
+        percent_encoding::percent_decode_str(raw_path)
+            .decode_utf8()
+            .ok()?
+    };
+    if decoded.contains(':') || decoded.chars().any(char::is_control) {
+        return None;
+    }
+    let normalized = decoded.replace('\\', "/");
+    if normalized.starts_with('/') {
+        return None;
+    }
+    let mut inside = old_document.split('/').collect::<Vec<_>>();
+    inside.pop();
+    let mut above = 0usize;
+    let mut outside = Vec::<&str>::new();
+    for component in normalized.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                if !outside.is_empty() {
+                    outside.pop();
+                } else if !inside.is_empty() {
+                    inside.pop();
+                } else {
+                    above += 1;
+                }
+            }
+            name => {
+                if above > 0 {
+                    outside.push(name);
+                } else {
+                    inside.push(name);
+                }
+            }
+        }
+    }
+    if above == 0 {
+        return None;
+    }
+    let mut rebased = std::iter::repeat_n("..", new_depth + above)
+        .chain(outside)
+        .collect::<Vec<_>>()
+        .join("/");
+    if normalized.ends_with('/') {
+        rebased.push('/');
+    }
+    let path = encode_link_path(&rebased, wiki);
+    Some(format!("{path}{query}{fragment}"))
+}
+
 pub(super) fn rewrite(
     source: &str,
     old_document: &str,
@@ -215,6 +312,32 @@ pub(super) fn rewrite(
         let Some(target) =
             markdown::local_reference(old_document, &link.destination, link.image, link.wiki)
         else {
+            if rebase {
+                if let Some(rebased) = rebase_external_relative(
+                    old_document,
+                    new_document,
+                    &link.destination,
+                    link.wiki,
+                ) {
+                    if link.wiki
+                        && (rebased.contains("[[")
+                            || rebased.contains("]]")
+                            || rebased.contains('|'))
+                    {
+                        return Err(ApiError::bad_request(
+                            "Choose a name that can be represented safely by existing wiki links.",
+                        ));
+                    }
+                    edits.push((
+                        destination_range(source, &link)?,
+                        if link.html {
+                            markdown::image_html::escape_attribute(&rebased)
+                        } else {
+                            rebased
+                        },
+                    ));
+                }
+            }
             continue;
         };
         let moved = target == old || target.starts_with(&format!("{old}/"));
@@ -246,17 +369,7 @@ pub(super) fn rewrite(
         } else {
             relative(new_document, &target)
         };
-        let path = if link.wiki {
-            path
-        } else {
-            const SAFE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-                .remove(b'/')
-                .remove(b'.')
-                .remove(b'-')
-                .remove(b'_')
-                .remove(b'~');
-            percent_encoding::utf8_percent_encode(&path, SAFE).to_string()
-        };
+        let path = encode_link_path(&path, link.wiki);
         if link.wiki && (path.contains("[[") || path.contains("]]") || path.contains('|')) {
             return Err(ApiError::bad_request(
                 "Choose a name that can be represented safely by existing wiki links.",
@@ -407,5 +520,46 @@ mod tests {
             .unwrap(),
             "![Image](../images/pic.png)"
         );
+    }
+
+    #[test]
+    fn external_relative_links_rebase_when_document_depth_changes() {
+        let source = "See [report](<../../../sibling/docs/report.md>) and [anchor](<../../../sibling/README.md#section>).";
+        let deeper = rewrite(
+            source,
+            "a/b/doc.md",
+            "a/b/legacy/doc.md",
+            "a/b/doc.md",
+            "a/b/legacy/doc.md",
+        )
+        .unwrap();
+        assert_eq!(
+            deeper,
+            "See [report](<../../../../sibling/docs/report.md>) and [anchor](<../../../../sibling/README.md#section>)."
+        );
+        let back = rewrite(
+            &deeper,
+            "a/b/legacy/doc.md",
+            "a/b/doc.md",
+            "a/b/legacy/doc.md",
+            "a/b/doc.md",
+        )
+        .unwrap();
+        assert_eq!(back, source);
+        let to_root = rewrite(&deeper, "a/b/legacy/doc.md", "doc.md", "a/b/legacy/doc.md", "doc.md")
+            .unwrap();
+        assert_eq!(
+            to_root,
+            "See [report](<../sibling/docs/report.md>) and [anchor](<../sibling/README.md#section>)."
+        );
+        let same_depth = rewrite(
+            source,
+            "a/b/doc.md",
+            "x/y/doc.md",
+            "a/b/doc.md",
+            "x/y/doc.md",
+        )
+        .unwrap();
+        assert_eq!(same_depth, source);
     }
 }

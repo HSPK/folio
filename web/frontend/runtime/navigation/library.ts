@@ -15,7 +15,7 @@ import { readLayoutPreference, storeLayoutPreference } from "../core/layout";
 import { resourceState } from "../documents/resources";
 import { publicState } from "../sharing/public";
 import { onApplicationDispose } from "../lifecycle";
-import { settingsState, visibleLibraryDirectories, visibleLibraryFiles } from "../preferences/settings";
+import { settingsState } from "../preferences/settings";
 import { restoreEntryIcons } from "./icons";
 import { restoreTreeOrder } from "./order";
 import { syncTreeTabStop, treeItemVisible } from "./tree";
@@ -110,10 +110,11 @@ export function renderFiles(): void {
     cancelAnimationFrame(libraryState.fileFilterFrame);
     libraryState.fileFilterFrame = null;
   }
-  const files = visibleLibraryFiles();
-  if (libraryCatalog.panelFiles.length)
-    files.push(...libraryCatalog.panelFiles.filter((f) => !settingsState.hiddenPath(f.path)));
-  libraryModel.project(files, visibleLibraryDirectories(), element("file-filter").value);
+  const entries = libraryModel.treeEntries();
+  const visible = (entry: { path: string }) => !settingsState.hiddenPath(entry.path);
+  const files = entries.files.filter(visible);
+  if (entries.panelFiles.length) files.push(...entries.panelFiles.filter(visible));
+  libraryModel.project(files, entries.directories.filter(visible), element("file-filter").value);
   updateFileSelection();
   renderTreeStatus();
 }

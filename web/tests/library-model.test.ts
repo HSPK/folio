@@ -51,13 +51,11 @@ test("filter reveal and catalog reset retain one source of selection and release
   model.setCollapsed("Folder", true);
   model.project(model.catalog.files, model.catalog.directories, "missing");
   model.select({ id, path: "Folder/Current.md" });
-  assert.equal(model.view.outsideFilter, true);
   model.focusCurrent();
   assert.equal(model.catalog.expandedFolders.has("Folder"), true);
   assert.ok(model.view.focusRequest);
   model.reset();
   assert.equal(model.catalog.files.length, 0);
-  assert.equal(model.view.outsideFilter, false);
   assert.equal(model.view.focusRequest, null);
 });
 
@@ -96,4 +94,26 @@ test("catalog reconciliation owns its records without modifying the API snapshot
   model.replace([{ ...incoming, title: "Changed" }], [], false);
   assert.equal(incoming.title, "First");
   assert.equal(model.catalog.files[0].title, "Changed");
+});
+
+test("a folder move previews descendant paths and order without publishing unconfirmed catalog identities", () => {
+  const model = createLibraryModel();
+  const folder = { path: "Box", name: "Box", id: "folder" };
+  const panel = { path: "Box/script.js", name: "script.js", panel: true };
+  model.replace([], [folder], false, [panel]);
+  model.setCollapsed("Box", false);
+  model.setOrder(new Map([["folder", ["path:Box/script.js"]]]));
+  model.moving({ path: "Box", destination: "Other/Box", id: folder.id, preview: true });
+  assert.equal(model.treeEntries().panelFiles[0].path, "Other/Box/script.js");
+  assert.equal(model.catalog.panelFiles[0].path, panel.path);
+  assert.deepEqual(model.branchOrder("folder", "Other/Box"), ["path:Other/Box/script.js"]);
+  model.finishMove("Box");
+  assert.equal(model.treeEntries().panelFiles[0].path, panel.path);
+  assert.deepEqual([...model.catalog.expandedFolders], ["Box"]);
+  // A refresh published a replacement before the acknowledgement; don't move that replacement's subtree.
+  model.replace([], [{ ...folder, id: "replacement" }], false, [panel]);
+  model.confirmMove("Box", "Other/Box", folder.id);
+  assert.equal(model.catalog.directories[0].id, "replacement");
+  assert.equal(model.catalog.directories[0].path, "Box");
+  assert.equal(model.catalog.panelFiles[0].path, panel.path);
 });

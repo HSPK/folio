@@ -1,4 +1,4 @@
-import { copyFile, cp, readFile, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -20,6 +20,7 @@ const frame = await buildModule({
   target: ["es2022"],
 });
 const mermaidDir = path.join(root, "node_modules/mermaid");
+const pdfjsDir = path.join(root, "node_modules/pdfjs-dist");
 const diagramScript = (
   (await readFile(path.join(mermaidDir, "dist/mermaid.min.js"), "utf8")) +
   "\n" +
@@ -78,6 +79,14 @@ await buildModule({
   target: ["es2022"],
   banner: { js: "// Generated from frontend/diagnostics/input-latency.ts; do not edit." },
 });
+await copyFile(path.join(pdfjsDir, "legacy/build/pdf.min.mjs"), path.join(root, "public/pdf.mjs"));
+await copyFile(path.join(pdfjsDir, "legacy/build/pdf.worker.min.mjs"), path.join(root, "public/pdf.worker.mjs"));
+const cmapsTarget = path.join(root, "public/pdf-cmaps");
+await rm(cmapsTarget, { recursive: true, force: true });
+await mkdir(cmapsTarget, { recursive: true });
+for (const entry of await readdir(path.join(pdfjsDir, "cmaps"))) {
+  if (entry.endsWith(".bcmap")) await copyFile(path.join(pdfjsDir, "cmaps", entry), path.join(cmapsTarget, entry));
+}
 await copyFile(path.join(root, "frontend/styles/workspace.css"), path.join(root, "public/workspace.css"));
 
 const modules = new Set<string>();
@@ -101,7 +110,8 @@ const interfaceLicenses = await dependencyNotices(
   "Third-party software bundled with Folio's Solid interface\n",
 );
 const diagramLicense = await readFile(path.join(mermaidDir, "LICENSE"), "utf8");
+const pdfjsLicense = await readFile(path.join(pdfjsDir, "LICENSE"), "utf8");
 await writeFile(
   path.join(root, "public/THIRD-PARTY-LICENSES.txt"),
-  `${interfaceLicenses}\n${editorLicenses}\nMermaid (including bundled notices in the renderer)\n${diagramLicense}`,
+  `${interfaceLicenses}\n${editorLicenses}\nMermaid (including bundled notices in the renderer)\n${diagramLicense}\nPDF.js (pdfjs-dist)\n${pdfjsLicense}`,
 );

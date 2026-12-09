@@ -18,6 +18,7 @@ import { createIcon } from "./icons.ts";
 import { imageInsertionTransaction } from "./image-model.ts";
 import { isReadySession } from "./editor-session.ts";
 import { errorMessage } from "./errors.ts";
+import { createCaretMenuPositioner } from "./caret-menu.ts";
 import type { EditorSession, InlineEditorOptions, ReadyEditorSession, TextSelectionRange } from "./types/editor.ts";
 import type { Lifetime } from "../../shared/lifetime.ts";
 type SlashItem = {
@@ -103,8 +104,12 @@ export function createSlashMenu(
     from: number;
   } | null = null;
   let signature = "";
-  let frame = 0;
-  let placement: string | null = null;
+  const positioning = createCaretMenuPositioner(
+    menu,
+    () => (owner && queryRange ? { view: owner.view, position: queryRange.from } : null),
+    () => close(true),
+    lifetime,
+  );
   const empty = document.createElement("p");
   empty.className = "folio-slash-empty";
   empty.textContent = "No matching block";
@@ -208,37 +213,11 @@ export function createSlashMenu(
     owner = null;
     queryRange = null;
     signature = "";
-    placement = null;
-    menu.style.removeProperty("max-height");
+    positioning.reset();
     menu.hidden = true;
-    cancelAnimationFrame(frame);
-    frame = 0;
     if (dismiss && previous?.ready && !previous.view.composing) {
       previous.view.dispatch(previous.view.state.tr.setMeta("addToHistory", false));
     }
-  }
-  function position() {
-    if (frame) return;
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      if (menu.hidden || !owner || !queryRange) return;
-      const coordinates = owner.view.coordsAtPos(queryRange.from);
-      const below = Math.max(0, window.innerHeight - 12 - coordinates.bottom - 8);
-      const above = Math.max(0, coordinates.top - 8 - 12);
-      if (placement === null) {
-        const height = menu.getBoundingClientRect().height;
-        placement = height <= below || below >= above ? "below" : "above";
-      }
-      menu.style.maxHeight = `${Math.min(352, placement === "below" ? below : above)}px`;
-      const bounds = menu.getBoundingClientRect();
-      const left = Math.min(Math.max(12, coordinates.left), window.innerWidth - bounds.width - 12);
-      menu.style.left = `${left}px`;
-      menu.style.top = placement === "above" ? "auto" : `${coordinates.bottom + 8}px`;
-      menu.style.bottom =
-        placement === "above"
-          ? `${Math.min(window.innerHeight - 12 - bounds.height, window.innerHeight - coordinates.top + 8)}px`
-          : "auto";
-    });
   }
   function perform(item: SlashItem | undefined, state: EditorSession | null, range: TextSelectionRange | null) {
     close();
@@ -331,8 +310,7 @@ export function createSlashMenu(
         return title.includes(query) || heading.includes(query) ? [index] : [];
       });
       if (owner !== state || queryRange?.from !== from) {
-        placement = null;
-        menu.style.removeProperty("max-height");
+        positioning.reset();
       }
       owner = state;
       queryRange = { from, to: view.state.selection.from };
@@ -350,7 +328,7 @@ export function createSlashMenu(
       menu.hidden = false;
       view.dom.setAttribute("aria-controls", menu.id);
       select(selectedIndex);
-      position();
+      positioning.position();
     },
     props(state: EditorSession) {
       return {

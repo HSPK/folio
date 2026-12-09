@@ -74,6 +74,20 @@ pub(super) struct Resolved {
 }
 
 impl AppState {
+    pub(super) fn authorize_creation(&self, path: &str) -> Result<(), ApiError> {
+        match &self.access {
+            Some(access) => access.create_at(path),
+            None => self.authorize(None, true),
+        }
+    }
+
+    pub(super) fn authorize_directory(&self, path: &str, write: bool) -> Result<(), ApiError> {
+        match &self.access {
+            Some(access) => access.directory(path, write),
+            None => self.authorize(None, write),
+        }
+    }
+
     pub(super) fn resource_path(
         &self,
         id: &str,
@@ -108,9 +122,8 @@ impl AppState {
 
     fn resource_access(&self, resource: &Resource, document: Option<&str>) -> Result<(), ApiError> {
         match resource.kind {
-            ResourceKind::Document | ResourceKind::Directory => {
-                self.authorize(Some(&resource.path), false)
-            }
+            ResourceKind::Document => self.authorize(Some(&resource.path), false),
+            ResourceKind::Directory => self.authorize_directory(&resource.path, false),
             ResourceKind::Asset => match &self.access {
                 Some(access) => {
                     let document = document.map(|id| self.document_path(id)).transpose()?;
@@ -171,17 +184,7 @@ pub(super) async fn resolve(
         };
         state.resource_access(&resource, body.document.as_deref())?;
         let path = if body.kind == ResourceKind::Directory {
-            let tree = state.root.tree()?;
-            tree.directories
-                .iter()
-                .find(|entry| entry.path == resource.path)
-                .map(|entry| entry.path.clone())
-                .ok_or_else(|| {
-                    ApiError::new(
-                        axum::http::StatusCode::NOT_FOUND,
-                        "This folder does not exist.",
-                    )
-                })?
+            state.root.canonical_directory_path(&resource.path)?
         } else {
             state.root.canonical_file_path(&resource.path)?
         };

@@ -52,22 +52,16 @@ pub(super) async fn upload(
             .map_err(|_| ApiError::internal("Settings are unavailable."))?
             .clone();
         let processed = process::process(&bytes, &mime, &settings)?;
-        let directory = match &state.access {
-            Some(access) => access.image_directory()?,
-            None => state
-                .shared
-                .web_preferences
-                .read()
-                .map_err(|_| ApiError::internal("Settings are unavailable."))?
-                .image_directory
-                .clone(),
-        };
         let _saving = state
             .saves
             .lock()
             .map_err(|_| ApiError::internal("The save lock is unavailable."))?;
         let document = state.document_path(&query.document)?;
         state.authorize(Some(&document), true)?;
+        let directory = match &state.access {
+            Some(access) => access.image_directory(&document)?,
+            None => settings.image_directory,
+        };
         let path =
             state
                 .root

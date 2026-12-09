@@ -235,3 +235,183 @@ fn project_directory_changes_invalidate_retained_libraries_and_watch_grants() {
     );
     assert!(current.check(Some("note.md"), true).is_ok());
 }
+
+#[test]
+fn nested_edit_scope_does_not_grant_parent_mutations_or_private_attachments() {
+    let fixture = Fixture::new();
+    let notes = fixture.0.join("notes");
+    fs::create_dir_all(notes.join("group/edit/hidden")).unwrap();
+    fs::create_dir_all(notes.join("group/editable")).unwrap();
+    for (path, text) in [
+        (
+            "group/edit/hidden/note.md",
+            "![current](../../../current.pdf)",
+        ),
+        ("group/edit/hidden/included.png", "ok"),
+        ("group/edit/hidden/not-included.png", "hidden"),
+        ("group/edit/open.md", "![approved](hidden/included.png)"),
+        ("group/edit/INDEX.MD", "---\ntitle: Secret metadata\n---\n"),
+        ("group/edit/tool.rs", "fn scoped() {}"),
+        ("group/editable/sibling.md", "private"),
+        ("old.pdf", "old attachment"),
+        ("current.pdf", "new attachment"),
+    ] {
+        fs::write(notes.join(path), text).unwrap();
+    }
+    let users = UserStore::new(fixture.0.join("config/users.json"));
+    users.initialize_admin("alice", "test password").unwrap();
+    users.add("bob", "test password", Role::User).unwrap();
+    let registry =
+        Arc::new(Registry::open(Arc::new(files::Root::open(&notes).unwrap()), &users).unwrap());
+    registry
+        .mutate(|catalog| {
+            let project = catalog.projects.get_mut("default").unwrap();
+            project.shared = Sharing::Read;
+            project.folders.extend([
+                ("group".into(), Sharing::Private),
+                ("group/edit".into(), Sharing::Edit),
+                ("group/edit/hidden".into(), Sharing::Private),
+            ]);
+            project.pages.extend([
+                ("group/edit/INDEX.MD".into(), Sharing::Private),
+                ("group/edit/open.md".into(), Sharing::Edit),
+            ]);
+            project.attachments.insert(
+                "group/edit/open.md".into(),
+                ["group/edit/hidden/included.png".into()].into(),
+            );
+            project.attachments.insert(
+                "group/edit/hidden/note.md".into(),
+                ["old.pdf".into()].into(),
+            );
+            Ok(())
+        })
+        .unwrap();
+    let member = registry
+        .resolve(
+            "default",
+            &AuthenticatedUser {
+                username: "bob".into(),
+                role: Role::User,
+            },
+        )
+        .unwrap();
+    let tree = member.tree().unwrap();
+    let paths = tree
+        .directories
+        .iter()
+        .map(|d| d.path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(paths, ["group/edit"]);
+    assert!(tree.directories[0].title.is_none());
+    assert_eq!(tree.files.len(), 1);
+    assert_eq!(tree.panel_files, ["group/edit/tool.rs"]);
+    assert!(member.directory("group", false).is_err());
+    assert!(member.directory("group/edit/hidden", false).is_err());
+    assert!(member.directory("group/edit", true).is_ok());
+    assert!(member.create_at("group/edit/new.md").is_ok());
+    for path in [
+        "outside.md",
+        "group/editable/new.md",
+        "group/edit/hidden/new.md",
+    ] {
+        assert!(member.create_at(path).is_err());
+    }
+    assert!(
+        member
+            .movable("group/edit/tool.rs", "group/edit/new.rs")
+            .is_ok()
+    );
+    assert!(member.movable("group/edit", "group/renamed").is_err());
+    assert!(
+        member
+            .movable("group/edit/tool.rs", "group/editable/new.rs")
+            .is_err()
+    );
+    let shared = Some("group/edit/open.md");
+    for hidden in [
+        "current.pdf",
+        "old.pdf",
+        "group/edit/hidden/not-included.png",
+    ] {
+        assert!(member.asset(hidden, shared).is_err());
+    }
+    assert!(
+        member
+            .asset("group/edit/hidden/included.png", shared)
+            .is_ok()
+    );
+    assert!(
+        member
+            .asset("group/edit/hidden/included.png", None)
+            .is_err()
+    );
+    if notes.join("group/EDIT/HIDDEN").is_dir() {
+        assert!(member.directory("group/EDIT/HIDDEN", false).is_err());
+        assert!(member.create_at("group/EDIT/HIDDEN/new.md").is_err());
+        assert!(
+            member
+                .asset("group/EDIT/HIDDEN/not-included.png", shared)
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn move_guards_distinguish_concurrent_collisions_from_published_failures() {
+    let fixture = Fixture::new();
+    let notes = fixture.0.join("notes");
+    fs::create_dir_all(notes.join("protected")).unwrap();
+    fs::write(notes.join("protected/old.md"), "old").unwrap();
+    let users = UserStore::new(fixture.0.join("config/users.json"));
+    users.initialize_admin("alice", "test password").unwrap();
+    let registry =
+        Arc::new(Registry::open(Arc::new(files::Root::open(&notes).unwrap()), &users).unwrap());
+    let owner = registry
+        .resolve(
+            "default",
+            &AuthenticatedUser {
+                username: "alice".into(),
+                role: Role::Admin,
+            },
+        )
+        .unwrap();
+    registry
+        .mutate(|catalog| {
+            let project = catalog.projects.get_mut("default").unwrap();
+            project.shared = Sharing::Read;
+            project.folders.insert("protected".into(), Sharing::Private);
+            Ok(())
+        })
+        .unwrap();
+    // Both destinations are vacant at the first preflight, then another
+    // process creates a file/directory there while backlink edits run.
+    for (old, new) in [
+        ("protected/old.md", "occupied.md"),
+        ("protected", "occupied-folder"),
+    ] {
+        owner.library.root.check_move(old, new).unwrap();
+        if files::is_markdown(new) {
+            fs::create_dir(notes.join(new)).unwrap();
+        } else {
+            fs::write(notes.join(new), "unrelated").unwrap();
+        }
+        assert_eq!(
+            owner.move_entry(old, new).unwrap_err().status,
+            axum::http::StatusCode::CONFLICT
+        );
+        let project = registry.project("default", &owner.identity).unwrap();
+        assert!(!project.pages.contains_key(new) && !project.folders.contains_key(new));
+    }
+    // A post-publication read failure (invalid Markdown) must not clear the
+    // deny at the path now occupied by the formerly protected content.
+    fs::write(notes.join("protected/old.md"), [0xff]).unwrap();
+    assert!(
+        owner
+            .move_entry("protected/old.md", "published.md")
+            .is_err()
+    );
+    assert!(notes.join("published.md").is_file());
+    let project = registry.project("default", &owner.identity).unwrap();
+    assert!(project.pages.get("published.md") == Some(&Sharing::Private));
+}

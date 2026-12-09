@@ -15,6 +15,7 @@ import { remarkDisplayMath } from "./math-syntax.ts";
 import { lezerWiki, remarkWiki } from "./wiki-syntax.ts";
 import { imageAttributes, parseImageHtml, remarkImages } from "./image-syntax.ts";
 import { remarkAutoLinkBoundaries } from "./link-syntax.ts";
+import { writingTree } from "./writing-gaps.ts";
 
 const outlineParser = markdownParser.configure([GFM, lezerWiki]);
 const bodyParser = unified()
@@ -133,7 +134,7 @@ export function extractOutline(source: string) {
   return outlineItems(outlineParser.parse(parts.body), parts.body, parts.bodyStart);
 }
 
-function changedRange(previous: string, next: string) {
+export function changedRange(previous: string, next: string) {
   const shared = Math.min(previous.length, next.length);
   let from = 0;
   while (from < shared && previous.charCodeAt(from) === next.charCodeAt(from)) from += 1;
@@ -323,7 +324,12 @@ export function bodyFingerprint(tree: Root) {
 }
 
 export function sourcePositionMap(tree: Root, source: string, document: ProseNode) {
+  if (tree.children.length < document.childCount) {
+    const spaced = writingTree(tree, source);
+    if (spaced.children.length === document.childCount) tree = spaced;
+  }
   const sourceCharacters: { char: string; source: number }[] = [];
+  const emptyParagraphs = new Set<number>();
   const append = (value: string, from: number, to: number) => {
     let cursor = from;
     for (let index = 0; index < value.length; index++) {
@@ -357,13 +363,21 @@ export function sourcePositionMap(tree: Root, source: string, document: ProseNod
     } else markdownChildren(node).forEach(visit);
   };
   tree.children.forEach((block, index) => {
-    if (document.childCount === tree.children.length && document.child(index).type.name === "literal_block") {
+    if (
+      document.childCount === tree.children.length &&
+      block.type === "paragraph" &&
+      !block.children.length &&
+      !document.child(index).content.size
+    ) {
+      sourceCharacters.push({ char: "\uFFFA", source: block.position!.start.offset! });
+      emptyParagraphs.add(index);
+    } else if (document.childCount === tree.children.length && document.child(index).type.name === "literal_block") {
       sourceCharacters.push({ char: "\uFFFC", source: block.position!.start.offset! });
       sourceCharacters.push({ char: "\uFFFB", source: block.position!.end.offset! });
     } else visit(block);
   });
   const editorCharacters: { char: string; position: number }[] = [];
-  document.descendants((node, position) => {
+  document.descendants((node, position, parent, index) => {
     if (node.isText && typeof node.text === "string")
       for (let index = 0; index < node.text.length; index++)
         editorCharacters.push({ char: node.text[index], position: position + index });
@@ -378,6 +392,8 @@ export function sourcePositionMap(tree: Root, source: string, document: ProseNod
       editorCharacters.push({ char: "\uFFFC", position });
       editorCharacters.push({ char: "\uFFFB", position: position + node.nodeSize });
     } else if (node.type.name === "hardbreak") editorCharacters.push({ char: "\n", position });
+    else if (parent === document && emptyParagraphs.has(index))
+      editorCharacters.push({ char: "\uFFFA", position: position + 1 });
   });
   const result: SourcePosition[] = [];
   let sourceIndex = 0;

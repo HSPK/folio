@@ -17,7 +17,8 @@
       "@folio/model": ["./frontend/models/index.ts"],
       "@folio/workspace-model": ["./frontend/models/workspace.ts"],
       "@folio/editor-runtime": ["./editor/src/index.ts"],
-      "@folio/input-latency": ["./frontend/diagnostics/input-latency.ts"]
+      "@folio/input-latency": ["./frontend/diagnostics/input-latency.ts"],
+      "@folio/pdf-runtime": ["./node_modules/pdfjs-dist/legacy/build/pdf.d.mts"]
     }
   },
   "include": [

@@ -199,10 +199,10 @@ function initializeReadingOptions(): void {
   apply();
 }
 export function renderPublicShareFields(): void {
-  const path = projectState.sharingTarget?.path;
-  const publicSelected = Boolean(path && element("sharing-level").value === "publicRead");
+  const target = projectState.sharingTarget;
+  const publicSelected = target?.kind === "document" && element("sharing-level").value === "publicRead";
   element("sharing-public-fields").hidden = !publicSelected;
-  const link = path ? requireValue(projectState.sharingTarget).project.publicLinks?.[path] : null;
+  const link = target?.kind === "document" ? target.project.publicLinks?.[target.path] : null;
   element("sharing-public-url").value = link ? publicShareUrl(link.token) : "";
   element("sharing-reset-link").hidden = !publicSelected || !link;
   refreshSharingCopy();
@@ -210,15 +210,15 @@ export function renderPublicShareFields(): void {
 export function refreshSharingCopy(): void {
   const copy = element("sharing-copy-link");
   resetButtonFeedback(copy);
-  const publicSelected = Boolean(projectState.sharingTarget?.path && element("sharing-level").value === "publicRead");
-  const path = projectState.sharingTarget?.path;
-  const link = path ? projectState.sharingTarget?.project.publicLinks?.[path] : undefined;
+  const target = projectState.sharingTarget;
+  const publicSelected = target?.kind === "document" && element("sharing-level").value === "publicRead";
+  const link = target?.kind === "document" ? target.project.publicLinks?.[target.path] : undefined;
   const unsaved =
     projectDialogState.projectView === "sharing" &&
     projectDialogState.projectFormSnapshot !== null &&
     projectDialogState.projectFormSnapshot !== projectFormState();
-  copy.disabled = projectDialogState.sharingSaving || unsaved || (publicSelected && !link);
-  copy.title = copy.disabled ? "Save permissions to copy the link" : "Copy link";
+  copy.hidden = target?.kind === "folder";
+  copy.disabled = copy.hidden || projectDialogState.sharingSaving || unsaved || (publicSelected && !link);
   setText(copy, "Copy link");
   element("sharing-feedback").hidden = true;
 }

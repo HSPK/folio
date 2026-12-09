@@ -1,10 +1,11 @@
 import { batch, createSelector, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { buildFileTree, filterNotes, type FileEntry, type FileTree } from "@folio/model";
-import type { TreeOrder } from "../models/tree-order";
+import { buildFileTree, filterNotes, type FileEntry, type FileTree, type Project } from "@folio/model";
+import { relocateOrderId, type BranchOrder, type TreeOrder } from "../models/tree-order";
 
 type File = Readonly<FileEntry>;
 export const [activePanelPath, setActivePanelPath] = createSignal<string | null>(null);
+export const [folderCreationScope, setFolderCreationScope] = createSignal<Project | boolean>(false);
 
 export interface PendingEntry {
   key: string;
@@ -38,11 +39,11 @@ interface LibraryView {
   query: string;
   selectedId: string | null;
   selectedPath: string | null;
-  outsideFilter: boolean;
   focusRequest: symbol | null;
   pending: readonly PendingEntry[];
   rename: { path: string; kind: PendingEntry["kind"]; id: string; error?: string } | null;
-  moving: { path: string; destination: string } | null;
+  sorting: BranchOrder | null;
+  moving: { path: string; destination: string; id?: string; preview: boolean; order?: BranchOrder } | null;
 }
 
 const emptyCatalog = (): LibraryCatalog => ({
@@ -62,11 +63,11 @@ const emptyView = (): LibraryView => ({
   query: "",
   selectedId: null,
   selectedPath: null,
-  outsideFilter: false,
   focusRequest: null,
   pending: [],
   rename: null,
   moving: null,
+  sorting: null,
 });
 
 /** Own catalog identity and its immutable presentation independently of application DOM handles. */
@@ -83,8 +84,6 @@ export function createLibraryModel() {
     const id = view.selectedId;
     return id && file.id ? file.id === id : file.path === view.selectedPath;
   };
-  const outside = () =>
-    setPresentation("outsideFilter", Boolean(view.query.trim() && visible.some(selected) && !matching.some(selected)));
 
   function setCollapsed(path: string, collapsed: boolean) {
     if (catalog.expandedFolders.has(path) !== collapsed) return;
@@ -93,6 +92,29 @@ export function createLibraryModel() {
     else next.add(path);
     setData("expandedFolders", next);
     expandedObserver?.(next);
+  }
+
+  function relocated(entries: readonly File[], path: string, destination: string) {
+    return entries.map((entry) => {
+      if (entry.path !== path && !entry.path.startsWith(`${path}/`)) return entry;
+      const next = destination + entry.path.slice(path.length);
+      return { ...entry, path: next, name: next.slice(next.lastIndexOf("/") + 1) };
+    });
+  }
+
+  function moveProjection(path: string, destination: string, id?: string) {
+    // A concurrent refresh may already include the move (and even a replacement at the old path).
+    if (
+      [catalog.files, catalog.directories, catalog.panelFiles].some((entries) =>
+        entries.some((e) => e.path === destination || (e.path === path && id && e.id && e.id !== id)),
+      )
+    )
+      return catalog;
+    return {
+      files: relocated(catalog.files, path, destination),
+      directories: relocated(catalog.directories, path, destination),
+      panelFiles: relocated(catalog.panelFiles, path, destination),
+    };
   }
 
   return {
@@ -165,25 +187,35 @@ export function createLibraryModel() {
       batch(() => {
         setPresentation("tree", reconcile(tree, { key: "path" }));
         setPresentation("query", query);
-        outside();
       });
     },
     select(document: { id: string; path: string } | null) {
       if (view.selectedId === (document?.id ?? null) && view.selectedPath === (document?.path ?? null)) return;
-      batch(() => {
-        setPresentation({ selectedId: document?.id ?? null, selectedPath: document?.path ?? null });
-        outside();
-      });
+      setPresentation({ selectedId: document?.id ?? null, selectedPath: document?.path ?? null });
     },
     selected,
     setCollapsed,
     setOrder(order: TreeOrder) {
       setData("order", order);
     },
+    branchOrder(key: string, path: string) {
+      for (const preview of [view.sorting, view.moving?.order]) if (preview?.key === key) return preview.ids;
+      const move = view.moving;
+      if (move?.preview && (path === move.destination || path.startsWith(`${move.destination}/`))) {
+        return catalog.order
+          .get(relocateOrderId(key, move.destination, move.path))
+          ?.map((id) => relocateOrderId(id, move.path, move.destination));
+      }
+      return catalog.order.get(key);
+    },
+    sort(preview: BranchOrder | null) {
+      setPresentation("sorting", preview);
+    },
     stage(entry: PendingEntry) {
       setPresentation("pending", (entries) => [...entries, entry]);
     },
     renaming: createSelector(() => view.rename?.path),
+    pendingMove: createSelector(() => (view.moving?.preview ? view.moving.destination : null)),
     rename(entry: LibraryView["rename"]) {
       setPresentation("rename", entry);
     },
@@ -196,8 +228,31 @@ export function createLibraryModel() {
     unstage(key: string) {
       setPresentation("pending", (entries) => entries.filter((entry) => entry.key !== key));
     },
-    moving(path: string, destination: string) {
-      setPresentation("moving", { path, destination });
+    moving(move: NonNullable<LibraryView["moving"]>) {
+      setPresentation("moving", move);
+    },
+    originalPath(path: string) {
+      const move = view.moving;
+      return move?.preview && (path === move.destination || path.startsWith(`${move.destination}/`))
+        ? move.path + path.slice(move.destination.length)
+        : path;
+    },
+    treeEntries() {
+      const move = view.moving;
+      return move?.preview ? moveProjection(move.path, move.destination, move.id) : catalog;
+    },
+    confirmMove(path: string, destination: string, id: string) {
+      if (!catalog.loaded) return;
+      const next = moveProjection(path, destination, id);
+      if (next !== catalog) this.replace(next.files, next.directories, catalog.truncated, next.panelFiles);
+      const expanded = [...catalog.expandedFolders];
+      if (expanded.some((p) => p === path || p.startsWith(`${path}/`))) {
+        const paths = new Set(
+          expanded.map((p) => (p === path || p.startsWith(`${path}/`) ? destination + p.slice(path.length) : p)),
+        );
+        setData("expandedFolders", paths);
+        expandedObserver?.(paths);
+      }
     },
     finishMove(path: string) {
       if (view.moving?.path === path) setPresentation("moving", null);

@@ -1,5 +1,12 @@
 import { buildFileTree, type FileTree } from "@folio/model";
-import { orderedChildren, orderId, placeRelative, type Insertion } from "../../models/tree-order";
+import {
+  orderedChildren,
+  orderId,
+  placeRelative,
+  relocateOrderId,
+  type BranchOrder,
+  type Insertion,
+} from "../../models/tree-order";
 import { authenticationSession } from "../../state/authentication";
 import { libraryCatalog, libraryModel, libraryView } from "../../state/library";
 import { projectModel } from "../../state/projects";
@@ -33,27 +40,48 @@ export function restoreTreeOrder(): void {
   libraryModel.setOrder(order);
 }
 
-export function rememberInsertion(parentPath: string, source: string, anchor: string, position: Insertion) {
+export function persistTreeOrder(): void {
   const key = preferenceKey();
-  if (!key) return;
+  if (key) storeLayoutPreference(key, JSON.stringify([...libraryCatalog.order]));
+}
+
+export interface Placement {
+  parent: string;
+  anchor: string | null;
+  position: Insertion | "inside";
+}
+
+export function planInsertion({ parent, anchor, position }: Placement, source: string): BranchOrder | undefined {
   // A reorder in a filtered view must not discard or shift the other siblings out of their saved order.
   let branch: FileTree | undefined =
-    libraryView.query.trim() || settingsState.hiddenPatterns.length
-      ? buildFileTree(libraryCatalog.files, libraryCatalog.directories)
+    libraryView.query.trim() || settingsState.hiddenPatterns.length || libraryView.moving
+      ? buildFileTree([...libraryCatalog.files, ...libraryCatalog.panelFiles], libraryCatalog.directories)
       : libraryView.tree;
-  for (const part of parentPath ? parentPath.split("/") : []) {
+  for (const part of parent ? parent.split("/") : []) {
     branch = branch.directories.find((child) => child.name === part);
     if (!branch) return;
   }
-  const order = new Map(libraryCatalog.order);
-  const next = placeRelative(
-    orderedChildren(branch, order.get(orderId(branch))).map(orderId),
-    source,
-    anchor,
-    position,
+  const key = orderId(branch);
+  const current = orderedChildren(branch, libraryModel.branchOrder(key, parent)).map(orderId);
+  const next = placeRelative(current, source, anchor, position === "before" ? "before" : "after");
+  return next ? { key, ids: next } : undefined;
+}
+
+export function commitInsertion(order: BranchOrder) {
+  libraryModel.setOrder(new Map(libraryCatalog.order).set(order.key, [...order.ids]));
+  persistTreeOrder();
+}
+
+export function relocateTreeOrder(entry: { path: string; id?: string }, destination: string, placement?: BranchOrder) {
+  const remap = (key: string) => relocateOrderId(key, entry.path, destination);
+  const source = orderId(entry);
+  // Path-keyed descendants (notably panel files) keep their order when their folder moves.
+  const order = new Map(
+    [...libraryCatalog.order].map(
+      ([key, ids]) => [remap(key), (placement ? ids.filter((id) => id !== source) : ids).map(remap)] as const,
+    ),
   );
-  if (!next) return;
-  order.set(orderId(branch), next);
+  if (placement) order.set(placement.key, [...placement.ids]);
   libraryModel.setOrder(order);
-  storeLayoutPreference(key, JSON.stringify([...order]));
+  persistTreeOrder();
 }

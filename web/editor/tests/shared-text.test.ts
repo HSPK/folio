@@ -5,6 +5,55 @@ import { EditorState } from "@codemirror/state";
 import { history } from "@codemirror/commands";
 import { historyTransaction, liveTransaction, markdownHistory } from "../src/markdown-history.ts";
 
+test("viewport edits retain exact CRDT boundaries in repeated text, including disjoint changes and undo", () => {
+  const updates: Uint8Array[] = [];
+  const writer = createSharedText((update) => updates.push(update));
+  const reader = createSharedText(() => {});
+  try {
+    writer.replace("😀aaaa");
+    reader.apply(updates.shift()!);
+    const cursor = reader.relative({ from: 4, to: 4 });
+    const ranges = [
+      { fromA: 2, toA: 2, fromB: 2, toB: 3 },
+      { fromA: 6, toA: 6, fromB: 7, toB: 8 },
+    ];
+    writer.isolateHistory();
+    writer.replace("😀aaaaaa", undefined, { beforeLength: 6, afterLength: 8, ranges });
+    const packet = updates.shift()!;
+    assert.deepEqual(reader.applyWithChanges(packet), { before: "😀aaaa", ranges });
+    assert.equal(reader.applyWithChanges(packet), null);
+    assert.deepEqual(reader.resolve(cursor), { from: 5, to: 5 });
+    writer.undo();
+    reader.apply(updates.shift()!);
+    assert.equal(reader.value, "😀aaaa");
+    assert.deepEqual(reader.resolve(cursor), { from: 4, to: 4 });
+  } finally {
+    writer.destroy();
+    reader.destroy();
+  }
+});
+
+test("a stale or surrogate-splitting surface transaction falls back to the replica diff", () => {
+  const writer = createSharedText(() => {});
+  try {
+    writer.replace("😀AB");
+    writer.replace("😁AB", undefined, {
+      beforeLength: 4,
+      afterLength: 4,
+      ranges: [{ fromA: 1, toA: 2, fromB: 1, toB: 2 }],
+    });
+    assert.equal(writer.value, "😁AB");
+    writer.replace("😁AC", undefined, {
+      beforeLength: 4,
+      afterLength: 4,
+      ranges: [{ fromA: 2, toA: 3, fromB: 2, toB: 3 }],
+    });
+    assert.equal(writer.value, "😁AC");
+  } finally {
+    writer.destroy();
+  }
+});
+
 test("a continued Live typing group remains separate from adjacent Source typing", () => {
   let state = EditorState.create({ doc: "A", extensions: [history()] });
   state = liveTransaction(state, "A", "AB", "group").state;
@@ -127,5 +176,27 @@ test("shared Markdown merges independent edits with local-only undo and stable U
     seed.destroy();
     alice.destroy();
     bob.destroy();
+  }
+});
+
+test("backward selections exclude peer insertions at either boundary, even in identical text", () => {
+  const peer = createSharedText(() => {});
+  const local = createSharedText((update) => peer.apply(update));
+  try {
+    local.replace("😀aaaa");
+    const selection = peer.relative({ from: 6, to: 4 });
+    const eof = peer.relative({ from: 6, to: 6 });
+    const start = peer.relative({ from: 0, to: 0 });
+    local.replace("😀aaaaa", 5);
+    local.replace("😀aaaaa!", 8);
+    local.replace("x😀aaaaa!", 1);
+    assert.deepEqual(peer.resolve(selection), { from: 8, to: 6 });
+    assert.deepEqual(peer.resolve(eof), { from: 8, to: 8 });
+    assert.deepEqual(peer.resolve(start), { from: 0, to: 0 });
+    local.replace("x😀aaaa!", 3);
+    assert.deepEqual(peer.resolve(selection), { from: 7, to: 5 });
+  } finally {
+    local.destroy();
+    peer.destroy();
   }
 });

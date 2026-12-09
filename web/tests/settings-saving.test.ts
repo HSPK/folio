@@ -27,6 +27,8 @@ function setup(overrides: Partial<Ports> = {}) {
     owned: true,
     shared: "edit",
     pages: {},
+    folders: {},
+    folderIds: {},
   };
   model.bindOwner(authentication.scope.principal);
   model.replace(model.request(), [project]);

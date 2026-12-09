@@ -106,7 +106,8 @@ export function initializeNavigationTree(): void {
       if (!details.open && libraryState.treeTabStop !== summary && details.contains(libraryState.treeTabStop))
         setTreeTabStop(summary);
       if (element("file-filter").value.trim()) return;
-      libraryModel.setCollapsed(datasetValue(details, "path"), !details.open);
+      const path = datasetValue(details, "path");
+      if (libraryModel.originalPath(path) === path) libraryModel.setCollapsed(path, !details.open);
     },
     true,
   );
@@ -191,9 +192,7 @@ function setTreeTabStop(item: HTMLElement | null): void {
   if (action) action.tabIndex = 0;
 }
 function treeAddButton(item: HTMLElement) {
-  return (item.matches(".file-button") ? item.parentElement : item)?.querySelector<HTMLButtonElement>(
-    ":scope > .directory-actions button",
-  );
+  return item.querySelector<HTMLButtonElement>(":scope > .directory-actions button");
 }
 export function syncTreeTabStop() {
   if (libraryState.selectedFileButton?.isConnected && treeItemVisible(libraryState.selectedFileButton))

@@ -14,6 +14,7 @@ const runtimeAssets: Record<string, string> = {
   "@folio/workspace-model": "/workspace-model.mjs",
   "@folio/editor-runtime": "/editor.bundle.mjs",
   "@folio/input-latency": "/input-latency.mjs",
+  "@folio/pdf-runtime": "/pdf.mjs",
 };
 
 export default defineConfig({

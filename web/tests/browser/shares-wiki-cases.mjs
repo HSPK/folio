@@ -1,6 +1,71 @@
 import { test, expect, fs, path, root, openFixture, chooseView, confirmDialog, primaryModifier } from "./fixture.mjs";
 import { collaborativeLibrary } from "./collaboration-cases.mjs";
 
+for (const [side, width] of [["above", 1440], ["below", 390]]) {
+  test(`wiki menu stays anchored ${side}, clamped and scrolls with the caret at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 650 });
+    await Promise.all(Array.from({ length: 12 }, (_, index) =>
+      fs.writeFile(path.join(root, `Caret-anchor-${String(index).padStart(2, "0")}.md`), "# Candidate\n")));
+    await openFixture(page, `Wiki-position-${side}.md`,
+      `${"Before.\n\n".repeat(25)}[[Caret-anchor\n\n${"After.\n\n".repeat(25)}`);
+    const paragraph = page.locator(".ProseMirror p").filter({ hasText: /^\[\[Caret-anchor/ });
+    await paragraph.click();
+    await page.keyboard.press("Home");
+    const menu = page.locator("#folio-wiki-menu");
+    await expect(menu).toBeHidden();
+    await paragraph.evaluate((node, side) => {
+      const scroller = node.closest("[data-editor-scroller]");
+      const viewport = scroller.getBoundingClientRect();
+      const top = side === "above" ? viewport.bottom - 70 : viewport.top + 80;
+      scroller.scrollTop += node.getBoundingClientRect().top - top;
+    }, side);
+    await page.keyboard.press("End");
+    await expect(menu.getByRole("option")).toHaveCount(12);
+    const edge = bounds => side === "above" ? bounds.y + bounds.height : bounds.y;
+    const stable = async () => {
+      const samples = await menu.evaluate(async node => {
+        const samples = [];
+        for (let index = 0; index < 6; index++) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const { x, y, width, height } = node.getBoundingClientRect();
+          samples.push({ x, y, width, height });
+        }
+        return samples;
+      });
+      for (const bounds of samples) {
+        expect(bounds.y).toBeGreaterThanOrEqual(11);
+        expect(bounds.y + bounds.height).toBeLessThanOrEqual(639);
+        expect(bounds.height).toBeLessThanOrEqual(352);
+        expect(bounds.x).toBeGreaterThanOrEqual(11);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(width - 11);
+      }
+      const edges = samples.map(edge);
+      expect(Math.max(...edges) - Math.min(...edges)).toBeLessThan(1);
+      return edges[0];
+    };
+    const origin = await stable();
+    const anchor = await paragraph.boundingBox();
+    if (side === "above") expect(origin).toBeLessThan(anchor.y);
+    else expect(origin).toBeGreaterThan(anchor.y);
+    await page.keyboard.insertText("-00");
+    await expect(menu.getByRole("option")).toHaveCount(1);
+    expect(Math.abs(await stable() - origin)).toBeLessThan(1);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    expect(Math.abs(await stable() - origin)).toBeLessThan(1);
+    await paragraph.evaluate(node => { node.closest("[data-editor-scroller]").scrollTop += 30; });
+    await expect.poll(async () => edge(await menu.boundingBox())).toBeCloseTo(origin - 30, 0);
+    expect(Math.abs(await stable() - origin + 30)).toBeLessThan(1);
+    await paragraph.evaluate(node => {
+      const scroller = node.closest("[data-editor-scroller]");
+      scroller.scrollTop += node.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top + 40;
+    });
+    await expect(menu).toBeHidden();
+    await expect(page.locator(".ProseMirror")).not.toHaveAttribute("aria-controls");
+    await expect(page.locator(".ProseMirror")).not.toHaveAttribute("aria-activedescendant");
+  });
+}
+
 test("wiki links render and autocomplete without changing code literals or aliases", async ({ page }) => {
   const content = "# Wiki\n\n[[Second|Other note]]\n\n`[[Literal]]`\n\n";
   await openFixture(page, "Wiki.md", content);

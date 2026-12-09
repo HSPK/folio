@@ -9,6 +9,7 @@ import type { ImageLayout } from "./types/markdown.ts";
 import type { InlineEditorOptions } from "./types/editor.ts";
 import { closestElement, createButton } from "./dom.ts";
 import { errorMessage } from "./errors.ts";
+import { createIcon } from "./icons.ts";
 import type { Lifetime } from "../../shared/lifetime.ts";
 export { imagePlugins } from "./image-model.ts";
 function createImagePreview(lifetime: Lifetime) {
@@ -109,6 +110,7 @@ export function createImageTools({
   precision.className = "folio-image-precision";
   const precisionToggle = document.createElement("summary");
   precisionToggle.textContent = "Custom size";
+  precisionToggle.append(createIcon("chevron-down"));
   const custom = document.createElement("div");
   custom.className = "folio-image-custom";
   precision.append(precisionToggle, custom);
@@ -123,18 +125,6 @@ export function createImageTools({
     label.append(input);
     custom.append(label);
   }
-  const layoutLabel = document.createElement("label");
-  layoutLabel.textContent = "Layout";
-  const layout = document.createElement("select");
-  layout.setAttribute("aria-label", "Image layout");
-  for (const name of ["inline", "left", "center", "right"]) {
-    const option = document.createElement("option");
-    option.value = name;
-    option.textContent = name[0].toUpperCase() + name.slice(1);
-    layout.append(option);
-  }
-  layoutLabel.append(layout);
-  custom.append(layoutLabel);
   const presets = document.createElement("div");
   presets.className = "folio-image-presets";
   for (const value of ["25%", "50%", "75%", "100%"]) {
@@ -210,8 +200,7 @@ export function createImageTools({
     onOpen_fn: () => hover.target()?.anchor_fn().scrollIntoView({ block: "nearest", inline: "nearest" }),
   });
   lifetime.listen(precision, "toggle", () => inspector.refresh());
-  const mutating: (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[] = [
-    layout,
+  const mutating: (HTMLInputElement | HTMLButtonElement)[] = [
     fields.width,
     fields.height,
     reset,
@@ -244,7 +233,6 @@ export function createImageTools({
       for (const name of ["width", "height"] as const) {
         if (resetFields || attrs[name] !== shownAttributes?.[name]) fields[name].value = attrs[name] ?? "";
       }
-      if (resetFields || attrs.layout !== shownAttributes?.layout) layout.value = attrs.layout;
       shownAttributes = { ...attrs };
       for (const [value, button] of layoutButtons) button.setAttribute("aria-pressed", String(value === attrs.layout));
       for (const button of presets.children)
@@ -420,7 +408,7 @@ export function createImageTools({
         imageAttributes({
           width: fields.width.value,
           height: fields.height.value,
-          layout: layout.value,
+          layout: requireTarget().attributes_fn().layout,
         }),
       );
       precision.open = false;

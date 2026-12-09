@@ -19,21 +19,44 @@ import { documentParticipation, stopDocumentParticipation } from "./participatio
 
 let peerColors: number;
 let cursorFrame: number | null;
+let publishTimer: number | null;
+let lastPublished: number;
 
 export function initializeCollaborationPresence(): void {
   peerColors = 12;
   cursorFrame = null;
+  publishTimer = null;
+  lastPublished = -Infinity;
   onApplicationDispose(() => {
     if (cursorFrame !== null) cancelAnimationFrame(cursorFrame);
+    if (publishTimer !== null) clearTimeout(publishTimer);
     cursorFrame = null;
+    publishTimer = null;
   });
-  listen(document, "selectionchange", () => {
-    publishCollaborativeCursor();
-    schedulePeerCursors();
-  });
+  listen(document, "selectionchange", publishCollaborativeCursor);
   listen(element("document-panes"), "scroll", schedulePeerCursors, true);
   listen(document, "folio-node-panel-layout", schedulePeerCursors);
   listen(window, "resize", schedulePeerCursors);
+  const source = element("editor");
+  const resize = new ResizeObserver(() => {
+    if (!hasPeerCursors()) return;
+    if (cursorFrame !== null) cancelAnimationFrame(cursorFrame);
+    drawPeerCursors();
+  });
+  resize.observe(source);
+  resize.observe(element("document-panes"));
+  const appearance = new MutationObserver(schedulePeerCursors);
+  appearance.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["style", "class", "dir", "lang"],
+  });
+  appearance.observe(source, { attributes: true, attributeFilter: ["wrap", "style", "dir", "lang", "class"] });
+  onApplicationDispose(() => {
+    resize.disconnect();
+    appearance.disconnect();
+  });
+  listen(document.fonts, "loadingdone", schedulePeerCursors);
+  listen(document.fonts, "loadingerror", schedulePeerCursors);
   listen(appState.compactLayout, "change", renderCollaborators);
   listen(element("collaboration-join"), "click", () => {
     if (documentParticipation?.preparing && !collaboration) {
@@ -67,9 +90,6 @@ export function renderCollaborators(): void {
     !documentSession.resourceId ||
     (!current && !preparing && (authenticationSession.mode === "users" || publicState.publicView));
   element("collaboration-join").disabled = Boolean(current?.connecting);
-  element("collaboration-join").title = current?.connected
-    ? "Leave collaborative editing after saving"
-    : "Join this note's collaborative session";
   setText(
     element("collaboration-join"),
     current?.connected
@@ -104,10 +124,8 @@ export function renderCollaborators(): void {
     }
     const color = `collaboration-avatar peer-color-${(user.color ?? 0) % peerColors}`;
     const label = `${user.name}${user.id === requireValue(current).me?.id ? " (you)" : ""}`;
-    const title = `${label} · ${user.cursor?.mode ?? "online"}`;
     if (avatar.className !== color) avatar.className = color;
     if (avatar.getAttribute("aria-label") !== label) avatar.setAttribute("aria-label", label);
-    if (avatar.title !== title) avatar.title = title;
     setText(avatar, user.name.slice(0, 2).toUpperCase());
   }
   if (users.length > limit) {
@@ -120,19 +138,14 @@ export function renderCollaborators(): void {
       more = element;
     }
     setText(more, `+${users.length - limit}`);
-    const title = users
-      .slice(limit)
-      .map((user) => user.name)
-      .join(", ");
-    if (more.title !== title) more.title = title;
   }
   while (people.children.length > Math.min(users.length, limit + 1)) people.lastElementChild!.remove();
   schedulePeerCursors();
 }
 
-export function collaborativeSelection() {
+export function collaborativeSelection(model = false) {
   const mode = shell.view;
-  if (mode === "rich") return appState.inlineEditor.getSelection();
+  if (mode === "rich") return appState.inlineEditor.getSelection({ model });
   if (mode === "editor" || mode === "split") return appState.editor.getSelection();
   return null;
 }
@@ -151,12 +164,19 @@ function drawPeerCursors(): void {
   const visible = [];
   if (current?.connected && mode !== "preview") {
     const viewport = mode === "rich" ? appState.inlineEditor.viewportRect() : appState.editor.viewportRect();
-    for (const user of current.users) {
-      if (user.id === current.me?.id || !user.cursor) continue;
-      const selection = current.shared.resolve(user.cursor);
-      if (!selection) continue;
-      const rect =
-        mode === "rich" ? appState.inlineEditor.cursorRect(selection.to) : appState.editor.cursorRect(selection.to);
+    const peers = current.users.flatMap((user) => {
+      const selection = user.id !== current.me?.id && user.cursor ? current.shared.resolve(user.cursor) : null;
+      return selection ? [{ user, position: selection.to }] : [];
+    });
+    const rects =
+      mode === "rich"
+        ? peers.map(({ position }) => appState.inlineEditor.cursorRect(position))
+        : appState.editor.peerCursorRects(
+            peers.map(({ position }) => position),
+            viewport,
+          );
+    for (const [i, { user }] of peers.entries()) {
+      const rect = rects[i];
       if (
         !rect ||
         rect.top < viewport.top ||
@@ -169,6 +189,7 @@ function drawPeerCursors(): void {
     }
   }
   // Finish measuring all editors before moving any overlays.
+  const origin = visible.length ? container.getBoundingClientRect() : null;
   for (const { user, rect } of visible) {
     let cursor = remaining.get(user.id);
     if (!cursor) {
@@ -185,24 +206,39 @@ function drawPeerCursors(): void {
     if (cursor.className !== color) cursor.className = color;
     const label = cursor.firstElementChild!;
     if (label.textContent !== user.name) label.textContent = user.name;
-    cursor.style.left = `${rect.left}px`;
-    cursor.style.top = `${rect.top}px`;
+    cursor.style.left = `${rect.left - origin!.left}px`;
+    cursor.style.top = `${rect.top - origin!.top}px`;
     cursor.style.height = `${Math.max(14, rect.bottom - rect.top)}px`;
   }
   for (const node of remaining.values()) node.remove();
 }
 
-export function schedulePeerCursors(): void {
+function hasPeerCursors() {
   const current = collaboration;
-  if (
-    !element("collaboration-cursors").childElementCount &&
-    !(current?.connected && current.users.some((user) => user.id !== current.me?.id && user.cursor))
-  )
-    return;
-  if (cursorFrame === null) cursorFrame = requestAnimationFrame(drawPeerCursors);
+  return (
+    element("collaboration-cursors").childElementCount ||
+    (current?.connected && current.users.some((user) => user.id !== current.me?.id && user.cursor))
+  );
+}
+
+export function schedulePeerCursors(): void {
+  if (cursorFrame === null && hasPeerCursors()) cursorFrame = requestAnimationFrame(drawPeerCursors);
 }
 
 export function publishCollaborativeCursor(): void {
+  if (!collaboration?.connected || publishTimer !== null) return;
+  // Presence is disposable; a fast pointer on a 144 Hz display must not
+  // exhaust the socket's message budget or delay reliable document edits.
+  publishTimer = window.setTimeout(
+    () => {
+      publishTimer = null;
+      sendCursor();
+    },
+    Math.max(0, lastPublished + 1000 / 30 - performance.now()),
+  );
+}
+
+function sendCursor(): void {
   const current = collaboration;
   if (!current?.connected || current.socket?.readyState !== WebSocket.OPEN || current.applying || current.composing)
     return;
@@ -210,6 +246,7 @@ export function publishCollaborativeCursor(): void {
   const cursor = selection ? { ...selection, mode: shell.view } : null;
   const signature = JSON.stringify(cursor);
   if (signature === current.cursorSignature) return;
+  lastPublished = performance.now();
   current.cursorSignature = signature;
   current.socket.send(JSON.stringify({ type: "cursor", cursor }));
 }

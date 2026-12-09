@@ -16,6 +16,8 @@ fn main() {
         "formula.mjs",
         "code-syntax.mjs",
         "input-latency.mjs",
+        "pdf.mjs",
+        "pdf.worker.mjs",
         "editor-helpers.mjs",
         "editor.bundle.css",
         "workspace.css",
@@ -51,4 +53,24 @@ fn main() {
     }
     table.push_str("_ => return StatusCode::NOT_FOUND.into_response(),\n}");
     fs::write(out.join("math_fonts.rs"), table).unwrap();
+
+    let cmaps = public.join("pdf-cmaps");
+    println!("cargo:rerun-if-changed={}", cmaps.display());
+    let mut cmap_names = fs::read_dir(cmaps)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    cmap_names.sort();
+    let mut cmap_table = String::from("match name.as_str() {\n");
+    for name in cmap_names {
+        assert!(
+            name.ends_with(".bcmap")
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        );
+        cmap_table.push_str(&format!("{name:?} => include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../web/public/pdf-cmaps/{name}\")).as_slice(),\n"));
+    }
+    cmap_table.push_str("_ => return StatusCode::NOT_FOUND.into_response(),\n}");
+    fs::write(out.join("pdf_cmaps.rs"), cmap_table).unwrap();
 }

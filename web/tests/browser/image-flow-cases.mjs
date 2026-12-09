@@ -144,10 +144,11 @@ test("changing an inline image to block layout and back preserves surrounding te
   const tools = page.getByRole("toolbar", { name: "Image tools" });
   const change = async layout => {
     await image.hover();
-    await openImageOptions(page, { custom: true });
-    await tools.getByRole("combobox", { name: "Image layout", exact: true }).selectOption(layout);
-    await expect(tools.getByRole("combobox", { name: "Image layout", exact: true })).toHaveValue(layout);
-    await tools.getByRole("button", { name: "Apply", exact: true }).click();
+    await openImageOptions(page);
+    const button = tools.getByRole("button", { name: `Image layout ${layout}`, exact: true });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await tools.getByRole("button", { name: "Close image options", exact: true }).click();
   };
   await change("center");
   await expect(image).toHaveAttribute("data-image-node", "block");

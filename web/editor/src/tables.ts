@@ -26,6 +26,10 @@ export function createTableTools({
   toolbar.setAttribute("aria-label", "Table actions");
   const actions = document.createElement("div");
   actions.className = "folio-table-actions";
+  const danger = document.createElement("div");
+  danger.className = "folio-table-actions folio-table-danger";
+  danger.setAttribute("role", "group");
+  danger.setAttribute("aria-label", "Destructive table actions");
   const items: {
     button: HTMLButtonElement;
     action: string;
@@ -62,7 +66,7 @@ export function createTableTools({
     button.setAttribute("role", "menuitem");
     button.dataset.tableAction = action;
     items.push({ button, action, index });
-    actions.append(button);
+    (index >= 3 ? danger : actions).append(button);
   }
   const alignment = document.createElement("div");
   alignment.className = "folio-table-actions folio-table-alignment";
@@ -87,6 +91,7 @@ export function createTableTools({
   exports.className = "folio-table-export";
   const toggle = document.createElement("summary");
   toggle.textContent = "Copy table as";
+  toggle.append(createIcon("chevron-down"));
   const formats = document.createElement("div");
   formats.className = "folio-table-choices";
   for (const [format, text] of [
@@ -140,7 +145,7 @@ export function createTableTools({
   });
   reset.setAttribute("role", "menuitem");
   display.append(wrap, reset);
-  toolbar.append(actions, alignment, display, exports);
+  toolbar.append(actions, danger, alignment, display, exports);
   lifetime.listen(exports, "toggle", () => menu.position());
   const menu = createNodeToolbar<TableHandle>({
     lifetime,
@@ -162,7 +167,6 @@ export function createTableTools({
         const text = labels[axis][index];
         if (button.lastChild) button.lastChild.textContent = text;
         button.setAttribute("aria-label", text);
-        button.title = text;
         button.hidden = axis === "table" && index < 2;
         const icon = button.querySelector<SVGElement>("[data-icon]");
         if (index < 2 && icon) icon.style.transform = axis === "row" ? "rotate(90deg)" : "";
@@ -172,6 +176,8 @@ export function createTableTools({
         button.disabled = !target.editable_fn();
         button.setAttribute("aria-checked", String(value === target.alignment_fn()));
       }
+      actions.hidden = !actions.querySelector("button:not([hidden])");
+      danger.hidden = !danger.querySelector("button:not([hidden])");
       alignment.hidden = axis === "row";
     },
     onHide() {

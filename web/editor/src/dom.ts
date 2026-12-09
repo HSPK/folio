@@ -13,7 +13,6 @@ export function createButton({
 }) {
   const button = document.createElement("button");
   button.type = "button";
-  button.title = label;
   const caption = text ?? (icon ? "" : label);
   if (icon || caption !== label) button.setAttribute("aria-label", label);
   if (icon) button.append(createIcon(icon));

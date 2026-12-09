@@ -4,13 +4,16 @@ import { history, historyField, isolateHistory, undo, redo } from "@codemirror/c
 import { sourceCommands } from "./source-commands.ts";
 import "./source-editor.css";
 import { textareaCursorRect, textareaOffsetAtPoint } from "./cursor-coordinates.ts";
+import { createTextareaCaretGeometry } from "./textarea-caret-geometry.ts";
 import { shouldVirtualizeSource } from "./editor-helpers.ts";
 import { createNativeSourceHistory } from "./native-source-history.ts";
 import { liveTransaction, markdownHistory, type HistoryCommand, type LiveEdit } from "./markdown-history.ts";
 import { mapImageRange, type ImageBookmark } from "./image-bookmarks.ts";
-import type { ChangedRange, SourceChanges, SourceEditorOptions } from "./types/editor.ts";
+import type { ChangedRange, SourceChanges, SourceEditorOptions, TextSelectionRange } from "./types/editor.ts";
 
 const VIRTUAL_SOURCE_THRESHOLD = 768 * 1024;
+// Incoming peer transactions cause layout even when the local writer is idle.
+const SHARED_VIEWPORT_BYTES = 32 * 1024;
 
 export function createSourceEditor({
   textarea,
@@ -27,6 +30,12 @@ export function createSourceEditor({
   const editable = new Compartment();
   const wrapping = new Compartment();
   let view: EditorView | null = null;
+  let shared = false;
+  let peerGeometry: ReturnType<typeof createTextareaCaretGeometry> | null = null;
+  const releasePeerGeometry = () => {
+    peerGeometry?.destroy();
+    peerGeometry = null;
+  };
   let lineWrapping = true;
   let disabled = textarea.disabled;
   let readOnly = false;
@@ -96,7 +105,24 @@ export function createSourceEditor({
     onNotice,
   });
   const createView = (text: string) => {
+    releasePeerGeometry();
     pending = null;
+    const focused = textarea.ownerDocument.activeElement === textarea;
+    const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = textarea;
+    let scrollTo;
+    if (scrollTop > 0 && textarea.clientHeight) {
+      // Wrapped textarea pixels are not CodeMirror pixels. Transfer a text anchor,
+      // not a raw scroll offset into a still-unmeasured virtual viewport.
+      const bounds = textarea.getBoundingClientRect();
+      const head = selectionDirection === "backward" ? selectionStart : selectionEnd;
+      const caret = focused ? textareaCursorRect(textarea, head) : null;
+      if (caret && caret.top >= bounds.top && caret.bottom <= bounds.bottom)
+        scrollTo = EditorView.scrollIntoView(head, { y: "start", yMargin: caret.top - bounds.top });
+      else {
+        const anchor = textareaOffsetAtPoint(textarea, bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+        scrollTo = EditorView.scrollIntoView(anchor, { y: "center" });
+      }
+    }
     pane.classList.add("is-virtual-source");
     textarea.hidden = true;
     textarea.value = "";
@@ -104,8 +130,15 @@ export function createSourceEditor({
     const previous = nativeHistory.state;
     view = new EditorView({
       parent: host,
+      scrollTo,
       state: EditorState.create({
         doc: text,
+        selection:
+          !shared && !focused
+            ? undefined
+            : selectionDirection === "backward"
+              ? EditorSelection.range(selectionEnd, selectionStart)
+              : EditorSelection.range(selectionStart, selectionEnd),
         extensions: [
           history(),
           ...(previous ? [historyField.init(() => previous.field(historyField))] : []),
@@ -143,6 +176,8 @@ export function createSourceEditor({
     });
     cachedDocument = view.state.doc;
     cachedValue = text;
+    if (focused) view.contentDOM.focus({ preventScroll: true });
+    view.scrollDOM.scrollLeft = scrollLeft;
     nativeHistory.reset("");
   };
 
@@ -163,6 +198,7 @@ export function createSourceEditor({
   const setValue = (text: string, reset = false, live?: LiveEdit) => {
     text = String(text);
     if (reset) {
+      releasePeerGeometry();
       bookmarks.clear();
       remoteRanges.clear();
     }
@@ -318,6 +354,28 @@ export function createSourceEditor({
       sync();
       return view ? (kind === "undo" ? undo : redo)(view) : nativeHistory.runHistory(kind);
     },
+    applySharedChanges(before: string, next: string, ranges: ChangedRange[], selection: TextSelectionRange | null) {
+      if (!view || value() !== before) return false;
+      syncing = true;
+      try {
+        view.dispatch({
+          changes: ranges.map(({ fromA, toA, fromB, toB }) => ({
+            from: fromA,
+            to: toA,
+            insert: next.slice(fromB, toB),
+          })),
+          selection: selection ? EditorSelection.range(selection.from, selection.to) : undefined,
+          annotations: Transaction.addToHistory.of(false),
+        });
+      } finally {
+        syncing = false;
+      }
+      mapRanges(ranges);
+      remoteRanges.clear();
+      cachedDocument = view.state.doc;
+      cachedValue = next;
+      return true;
+    },
     applyDiskChange(change: { from: number; to: number; insert: string }, next: string) {
       sync();
       if (view) {
@@ -379,6 +437,14 @@ export function createSourceEditor({
         ? view.coordsAtPos(Math.max(0, Math.min(view.state.doc.length, position)))
         : textareaCursorRect(textarea, position);
     },
+    peerCursorRects(positions: number[], viewport: DOMRect) {
+      if (!positions.length) return [];
+      sync();
+      const virtual = view;
+      if (virtual) return positions.map((p) => virtual.coordsAtPos(Math.max(0, Math.min(virtual.state.doc.length, p))));
+      peerGeometry ??= createTextareaCaretGeometry(textarea);
+      return peerGeometry.measure(positions, viewport, true);
+    },
     viewportRect() {
       return (view?.scrollDOM ?? textarea).getBoundingClientRect();
     },
@@ -405,8 +471,15 @@ export function createSourceEditor({
     prepare() {
       sync();
       if (view) return;
-      virtualSize ??= shouldVirtualizeSource(textarea.value, threshold);
+      virtualSize ??= shouldVirtualizeSource(
+        textarea.value,
+        shared ? Math.min(threshold, SHARED_VIEWPORT_BYTES) : threshold,
+      );
       if (virtualSize) createView(textarea.value);
+    },
+    setShared(active: boolean) {
+      shared = active;
+      invalidateVirtualSize();
     },
     focus(options?: FocusOptions) {
       this.prepare();
@@ -498,6 +571,7 @@ export function createSourceEditor({
       return Boolean(view);
     },
     destroy() {
+      releasePeerGeometry();
       sync();
       for (const type of ["focus", "pointerdown", "keydown", "beforeinput"])
         textarea.removeEventListener(type, sync, true);

@@ -211,7 +211,7 @@ test("users create private projects and share a single page without exposing sib
     await expect(alice.locator(".ProseMirror")).toContainText("Project-specific content");
     await bob.locator("#projects-open").click();
     await expect(bob.locator("#projects-list")).not.toContainText("Personal notebook");
-    await bob.locator("#projects-close").click();
+    await bob.keyboard.press("Escape");
     await alice.locator("#more-menu > button").click();
     await alice.locator("#share-page").click();
     await alice.locator("#sharing-level").selectOption("read");
@@ -388,7 +388,7 @@ test("project manager uses one lightweight dialog without nested frames or page 
     await page.locator("#project-kind").selectOption("new");
     await capture("project-create-mobile");
     await page.locator("#project-create-cancel").click();
-    await page.locator("#projects-close").click();
+    await page.keyboard.press("Escape");
 
     await page.setViewportSize({ width: 1440, height: 960 });
     await openSettingsDialog(page);
@@ -398,7 +398,7 @@ test("project manager uses one lightweight dialog without nested frames or page 
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.locator("#projects-open").click();
     await capture("projects-dark");
-    await page.locator("#projects-close").click();
+    await page.keyboard.press("Escape");
     expect(nativeDialogs).toEqual([]);
     expect(errors).toEqual([]);
   } finally { await library.close(); }
@@ -442,7 +442,7 @@ test("project folder settings refresh the active tree and protect unsaved notes 
     await page.setViewportSize({ width: 375, height: 812 });
     await capture("project-folder-mobile");
     await page.locator("#sharing-cancel").click();
-    await page.locator("#projects-close").click();
+    await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1440, height: 960 });
     const preferencesUrl = new URL("/api/preferences", library.url).href;
     const preferences = await (await page.request.get(preferencesUrl)).json();
@@ -482,7 +482,7 @@ test("project folder settings refresh the active tree and protect unsaved notes 
     await page.getByRole("button", { name: "Manage notes", exact: true }).click();
     await expect.poll(async () => fs.realpath(await page.locator("#sharing-root").inputValue())).toBe(await fs.realpath(replacement));
     await page.locator("#sharing-cancel").click();
-    await page.locator("#projects-close").click();
+    await page.keyboard.press("Escape");
 
     const inactive = await projectApi(page, library, { action: "create", kind: "new", name: "Archive" });
     await page.locator("#editor").fill("# Keep this current draft\n");
@@ -492,7 +492,7 @@ test("project folder settings refresh the active tree and protect unsaved notes 
     await page.locator("#sharing-root").fill(archive);
     await page.locator("#sharing-save").click();
     await expect(page.locator("#projects-dialog")).toHaveAttribute("data-view", "browse");
-    await page.locator("#projects-close").click();
+    await page.keyboard.press("Escape");
     await expect(page.locator("#editor")).toHaveValue("# Keep this current draft\n");
     expect(page.url()).toBe(activeUrl);
     const projects = await (await page.request.get(new URL("/api/projects", library.url).href)).json();

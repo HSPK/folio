@@ -26,7 +26,10 @@ pub(super) fn move_entry(
     update_links: bool,
 ) -> Result<Moved, ApiError> {
     let kind = state.root.check_move(path, destination)?;
-    let tree = state.root.tree()?;
+    let tree = match &state.access {
+        Some(access) => access.tree()?,
+        None => state.root.tree()?,
+    };
     if update_links && tree.truncated {
         return Err(ApiError::conflict(
             "The library scan is incomplete. Narrow this project before automatically updating links.",
@@ -100,19 +103,10 @@ pub(super) fn move_entry(
                 || work.check(),
             )?);
         }
-        let entry = state.root.move_entry(path, destination)?;
-        if let Some(access) = &state.access {
-            if let Err(error) = access.relocate_permissions(path, destination) {
-                if let Err(rollback) = state.root.move_entry(destination, path) {
-                    return Err(ApiError::internal(format!(
-                        "The move's permissions could not be stored or rolled back: {} / {}. Repair storage before editing this resource.",
-                        error.message, rollback.message
-                    )));
-                }
-                return Err(error);
-            }
+        match &state.access {
+            Some(access) => access.move_entry(path, destination),
+            None => state.root.move_entry(path, destination),
         }
-        Ok(entry)
     })();
     let entry = match result {
         Ok(entry) => entry,

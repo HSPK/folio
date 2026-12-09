@@ -9,11 +9,12 @@
     display var(--motion-panel-duration) allow-discrete, overlay var(--motion-panel-duration) allow-discrete;
 }
 .popup-panel[popover]:not(:popover-open) {
-  display: none; opacity: 0; transform: translateY(-4px); pointer-events: none;
+  display: none; opacity: 0; transform: translateY(var(--menu-travel, -4px)); pointer-events: none;
   transition-duration: var(--motion-hover-duration);
 }
+.popup-panel[data-side="top"] { --menu-travel: 4px; }
 @starting-style {
-  .popup-panel[popover]:popover-open { opacity: 0; transform: translateY(-4px); }
+  .popup-panel[popover]:popover-open { opacity: 0; transform: translateY(var(--menu-travel, -4px)); }
 }
 .startup-screen {
   display: grid; place-content: center; justify-items: center; gap: 12px; text-align: center;
@@ -25,14 +26,14 @@
   min-height: 0;
   max-height: min(58dvh, 560px);
   overflow: auto;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
 }
 .search-layout > section { overflow: hidden; }
 .workspace-results li { min-width: 0; }
 .workspace-results button[aria-selected="true"] {
   background: var(--control-selected-background);
 }
-.settings-content { overscroll-behavior: contain; }
+.settings-content, .settings-tabs { overscroll-behavior: none; }
 @media (max-width: 650px) {
   .search-results-viewport { max-height: min(52dvh, 420px); }
   .settings-header, .settings-actions { padding-inline: 16px; }

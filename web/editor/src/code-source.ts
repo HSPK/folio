@@ -1,7 +1,7 @@
 import { history } from "@codemirror/commands";
 import { StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { parsedHighlights } from "./code-file-highlights.ts";
 import { codeTokenStyle } from "./code-token-style.ts";
 import { sourceCommands } from "./source-commands.ts";
@@ -39,6 +39,7 @@ export function mountCodeSource(host: HTMLElement, { path, content, readOnly, on
         EditorState.readOnly.of(readOnly),
         EditorView.editable.of(!readOnly),
         EditorState.tabSize.of(4),
+        lineNumbers(),
         keymap.of([
           {
             key: "Mod-s",

@@ -246,15 +246,14 @@ test("settings search reveals matching controls and clearing restores the previo
   await expect(page.locator("#settings-dialog [data-search-match]")).toHaveCount(0);
 });
 
-test("filtered navigation explains the hidden current note and duplicate titles stay single-line", async ({ page, browserName }) => {
+test("filtered navigation omits redundant filtered-out notice and duplicate titles stay single-line", async ({ page, browserName }) => {
   await openFixture(page, "Origin-comfort.md", "# Origin\n\n[Second](Second.md)\n");
   await page.locator("#file-filter").fill("Origin-comfort");
   await page.locator(".ProseMirror a").click({ modifiers: [primaryModifier] });
   await expect(page.locator("#document-title")).toHaveText("Second");
   await expect(page.locator("#file-filter")).toHaveValue("Origin-comfort");
-  await expect(page.locator("#filtered-current-note")).toContainText("filtered out");
-  await capture(page, "filtered-current-note-context", browserName);
-  await page.getByRole("button", { name: "Show current note", exact: true }).click();
+  await expect(page.locator("#filtered-current-note")).toHaveCount(0);
+  await page.locator("#file-filter").fill("");
   await expect(page.locator("#file-filter")).toHaveValue("");
   await expect(page.locator('[data-path="Second.md"]')).toHaveAttribute("aria-current", "page");
   for (const name of ["Meeting-a.md", "Meeting-b.md"]) await fs.writeFile(path.join(root, name), "---\ntitle: Meeting notes\n---\n\nBody.\n");

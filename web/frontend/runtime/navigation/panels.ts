@@ -14,10 +14,10 @@ import { appState } from "../core/bootstrap";
 import { setSidebar, closeMenus } from "../accounts/authentication";
 import { cancelDocumentLoad } from "../documents/navigation";
 import { updateFileSelection } from "./library";
+import { needsInlinePdfViewer, openInlinePdfViewer } from "./pdf";
 import { openWorkbook } from "./workbook";
 import { fileVisited } from "../workspace/workspace";
 import { publicState } from "../sharing/public";
-import { primaryShortcut } from "../../../shared/keyboard";
 
 export function pdfFileUrl(path: string, download = false) {
   const params = new URLSearchParams({ path, ...(download ? { download: "true" } : {}) });
@@ -54,7 +54,10 @@ export const leaveFilePanel = (signal?: AbortSignal) => active?.leave(signal) ??
 export const saveFilePanel = () => active?.save();
 
 export async function openFilePanel(path: string, resourceId?: string, preserveSidebar = false) {
-  if (activePanelPath() === path) return;
+  if (activePanelPath() === path) {
+    if (appState.compactLayout.matches && !preserveSidebar) setSidebar(false, true);
+    return;
+  }
   const selection = projectModel.selection;
   if (active && !(await leaveFilePanel())) return;
   if (active || projectModel.selection !== selection) return;
@@ -164,38 +167,49 @@ export async function openFilePanel(path: string, resourceId?: string, preserveS
   };
   try {
     if (kind === "PDF") {
-      const frame = document.createElement("iframe");
-      frame.title = title;
-      frame.src = pdfFileUrl(path);
-      body.setAttribute("aria-busy", "true");
-      frame.addEventListener(
-        "load",
-        () => {
-          if (current() && frame.isConnected) {
+      if (needsInlinePdfViewer()) {
+        const inlineOwner = new AbortController();
+        const inlineSignal = AbortSignal.any([signal, inlineOwner.signal]);
+        void openInlinePdfViewer({
+          url: pdfFileUrl(path),
+          title,
+          body,
+          tools,
+          status,
+          signal: inlineSignal,
+        });
+        void api(`${url}&view=pdf&meta=true`, { signal }).catch((cause) => {
+          if (current()) {
+            inlineOwner.abort();
+            body.replaceChildren();
             body.removeAttribute("aria-busy");
-            status.textContent = "";
+            report(cause);
           }
-        },
-        { once: true, signal },
-      );
-      const download = document.createElement("a");
-      download.href = pdfFileUrl(path, true);
-      download.download = title;
-      download.textContent = "Download PDF";
-      tools.append(download);
-      if (navigator.pdfViewerEnabled === false) {
-        body.removeAttribute("aria-busy");
-        status.textContent = "This browser cannot preview PDFs. Download the file to open it.";
+        });
       } else {
+        const frame = document.createElement("iframe");
+        frame.title = title;
+        frame.src = pdfFileUrl(path);
+        body.setAttribute("aria-busy", "true");
+        frame.addEventListener(
+          "load",
+          () => {
+            if (current() && frame.isConnected) {
+              body.removeAttribute("aria-busy");
+              status.textContent = "";
+            }
+          },
+          { once: true, signal },
+        );
         body.append(frame);
+        void api(`${url}&view=pdf&meta=true`, { signal }).catch((cause) => {
+          if (current()) {
+            frame.remove();
+            body.removeAttribute("aria-busy");
+            report(cause);
+          }
+        });
       }
-      void api(`${url}&view=pdf&meta=true`, { signal }).catch((cause) => {
-        if (current()) {
-          frame.remove();
-          body.removeAttribute("aria-busy");
-          report(cause);
-        }
-      });
     } else if (kind === "Source") {
       const file = decodedObject(await api(url, { signal }), "code file");
       if (!current()) return;
@@ -233,7 +247,6 @@ export async function openFilePanel(path: string, resourceId?: string, preserveS
         }
       };
       const button = textButton("Save", () => void save());
-      button.title = `Save (${primaryShortcut("S")})`;
       button.disabled = true;
       session.save = () => void save();
       let idleCheck: number | undefined;

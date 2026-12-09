@@ -2,7 +2,6 @@ import { projectModel } from "../../state/projects";
 import { authenticationSession } from "../../state/authentication";
 import { documentSession } from "../../state/document";
 import { createDocumentModel, serializeEditorText, type DocumentModel } from "@folio/model";
-import { primaryShortcut } from "../../../shared/keyboard";
 import { decodedDocument } from "../../api/contracts";
 import { readMetadataTags, updateMetadataTags } from "@folio/editor-runtime";
 import { shell } from "../../state/shell";
@@ -78,7 +77,6 @@ export async function openDocumentTags(id = documentSession.current?.id) {
 }
 
 export function initializeWorkspaceControls(): void {
-  requiredQuery(element("sidebar-search-open"), "kbd", HTMLElement).textContent = primaryShortcut("P");
   listen(element("more-actions-panel"), "toggle", (event) => {
     if (event.newState === "closed") {
       for (const menu of element("more-actions-panel").querySelectorAll<HTMLDetailsElement>(".menu-disclosure"))
@@ -184,7 +182,6 @@ export function refreshWorkspaceControls(): void {
   element("focus-mode").hidden = publicState.publicView;
   element("workspace-search-open").hidden = !users;
   element("workspace-open").hidden = !users;
-  element("sidebar-search-open").hidden = !users || publicState.publicView;
   element("shares-open").hidden = !users;
   element("backlinks-open").hidden = publicState.publicView;
   element("backlinks-open").disabled = !documentSession.resourceId;

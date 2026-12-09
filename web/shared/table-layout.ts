@@ -35,9 +35,50 @@ export function storeTableLayout(scope: string | null, index: number, layout: Ta
   }
 }
 
+const sampleRows = 24;
+const minAutoColumn = 104;
+const maxAutoColumn = 240;
+
+function textUnits(text: string): number {
+  let maxLine = 0;
+  let current = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 10 || code === 13) {
+      if (current > maxLine) maxLine = current;
+      current = 0;
+      continue;
+    }
+    current += code > 0x2e7f ? 1.8 : 1;
+  }
+  return Math.max(maxLine, current);
+}
+
+function preferredTableWidth(table: HTMLTableElement, columns: number): number {
+  const widths = new Array<number>(columns).fill(minAutoColumn);
+  const rows = table.rows;
+  const limit = Math.min(rows.length, sampleRows);
+  for (let r = 0; r < limit; r++) {
+    const cells = rows[r].cells;
+    const count = Math.min(cells.length, columns);
+    for (let c = 0; c < count; c++) {
+      const units = textUnits((cells[c].textContent ?? "").trim());
+      if (!units) continue;
+      const desired = Math.min(maxAutoColumn, Math.max(minAutoColumn, Math.ceil(units * 8.5 + 28)));
+      if (desired > widths[c]) widths[c] = desired;
+    }
+  }
+  return widths.reduce((sum, width) => sum + width, 0);
+}
+
+function setStyle(style: CSSStyleDeclaration, property: "tableLayout" | "width" | "minWidth", value: string) {
+  if (style[property] !== value) style[property] = value;
+}
+
 /** Presentation only: colgroup lives outside the editable tbody and never enters Markdown. */
 export function applyTableLayout(table: HTMLTableElement, columns: number, { wrap, widths }: TableLayout) {
-  table.dataset.wrap = String(wrap);
+  const wrapValue = String(wrap);
+  if (table.dataset.wrap !== wrapValue) table.dataset.wrap = wrapValue;
   const fixed = widths.length > 0 && widths.length === columns;
   let group = table.querySelector("colgroup");
   if (fixed) {
@@ -46,10 +87,11 @@ export function applyTableLayout(table: HTMLTableElement, columns: number, { wra
     for (const [index, width] of widths.entries()) {
       const col =
         (group.children[index] as HTMLTableColElement | undefined) ?? group.appendChild(document.createElement("col"));
-      col.style.width = `${width}px`;
+      const next = `${width}px`;
+      if (col.style.width !== next) col.style.width = next;
     }
   } else group?.remove();
-  table.style.tableLayout = fixed || wrap ? "fixed" : "auto";
-  table.style.width = fixed ? `${widths.reduce((a, b) => a + b, 0)}px` : wrap ? "100%" : "max-content";
-  table.style.minWidth = fixed ? "0" : `max(100%, ${columns * 112}px)`;
+  setStyle(table.style, "tableLayout", fixed ? "fixed" : "auto");
+  setStyle(table.style, "width", fixed ? `${widths.reduce((a, b) => a + b, 0)}px` : wrap ? "100%" : "max-content");
+  setStyle(table.style, "minWidth", fixed ? "0" : `max(100%, ${preferredTableWidth(table, columns)}px)`);
 }

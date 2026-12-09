@@ -19,7 +19,7 @@
 }
 .collaboration-join { padding: 4px 7px; color: var(--muted); font-size: 11px; }
 .collaboration-join:disabled { opacity: 1; cursor: default; }
-#collaboration-cursors { position: fixed; inset: 0; z-index: 15; pointer-events: none; overflow: hidden; }
+#collaboration-cursors { position: absolute; inset: 0; z-index: 15; pointer-events: none; overflow: hidden; }
 .collaboration-caret { position: absolute; width: 0; border-left: 2px solid var(--peer-color); }
 .collaboration-caret-name {
   position: absolute; left: -2px; bottom: 100%; padding: 1px 4px;

@@ -1,6 +1,6 @@
 import { authenticationSession } from "../../state/authentication";
 import { documentSession } from "../../state/document";
-import { libraryCatalog, libraryModel } from "../../state/library";
+import { libraryModel } from "../../state/library";
 import { decodedAuthStatus, decodedAuthentication } from "../../api/contracts";
 import {
   MAX_MARKDOWN_BYTES,
@@ -9,7 +9,7 @@ import {
   noteDisplayTitle,
   readNoteRoute,
 } from "@folio/model";
-import { updateShell } from "../../state/shell";
+import { shell, updateShell } from "../../state/shell";
 import { element, clearTimer, requiredQuery } from "../../types/elements";
 import { errorContext, type RuntimeError } from "../../types/errors";
 import { isDocumentPayload } from "../../types/guards";
@@ -26,7 +26,7 @@ import { appState, currentEditorAnalysis, rootChanged } from "../core/bootstrap"
 import { ApiError, documentNotice, notice, previewStatus, setText } from "../core/dom";
 import { connect } from "../core/connection";
 import { finishStartupReads } from "../core/startup";
-import { readLayoutPreference, storeLayoutPreference } from "../core/layout";
+import { readLayoutPreference, setSidebarDock, storeLayoutPreference } from "../core/layout";
 import {
   clearServiceOutage,
   connectivity,
@@ -43,7 +43,7 @@ import { cancelAutoSave, notifyDocumentSave } from "../documents/saving";
 import { libraryState, renderFiles } from "../navigation/library";
 import { closeDocumentOutline, openDocumentOutline, refreshOutline } from "../navigation/outline";
 import { updateProjectControls } from "../projects/projects";
-import { projectCanCreate, projectWritable } from "../projects/permissions";
+import { projectWritable } from "../projects/permissions";
 import { connectPublic, publicState } from "../sharing/public";
 import { refreshWorkspaceControls } from "../workspace/controls";
 import { loadUserWorkspace } from "../workspace/workspace";
@@ -360,17 +360,14 @@ export function refreshControls(): void {
   const ready = appState.connectionState === "ready";
   const writing = Boolean(documentSession.saving || appState.creating || appState.movingEntry);
   const tooLarge = analysis.bytes > MAX_MARKDOWN_BYTES;
-  appState.editor.disabled = !documentSession.current || collaborationLocked();
-  appState.editor.setReadOnly(!projectWritable());
+  // A handoff freezes edits, not the writer's selection or keyboard focus.
+  appState.editor.disabled = !documentSession.current;
+  appState.editor.setReadOnly(!projectWritable() || collaborationLocked());
   appState.inlineEditor.setReadOnly(!projectWritable() || collaborationLocked());
   element("reload-document").disabled = !documentSession.resourceId || writing || !ready;
   element("conflict-latest").disabled = element("reload-document").disabled;
   element("copy-text").disabled = !documentSession.current;
-  element("new-note").disabled = !appState.currentRoot || !libraryCatalog.loaded || !projectCanCreate();
-  element("new-folder").disabled = element("new-note").disabled;
-  element("new-from-template").disabled = element("new-note").disabled;
-  element("file-list").toggleAttribute("data-can-add", !element("new-note").disabled);
-  element("empty-new-note").disabled = element("new-note").disabled;
+  element("download-document").disabled = !documentSession.current;
   updateShell({ hasDocument: Boolean(documentSession.current) });
   element("logout").disabled = appState.authenticating || writing || appState.connectionState === "connecting";
   element("auth-username").disabled = appState.authenticating;
@@ -396,8 +393,6 @@ export function refreshControls(): void {
           ? "Connecting…"
           : "Disconnected",
   );
-  element("connection-label").title =
-    ready && appState.currentPort ? `Connected on loopback port ${appState.currentPort}` : "";
   if (documentSession.current) {
     const ending =
       documentSession.current.format.lineEnding === "\r\n"
@@ -441,13 +436,13 @@ export function restoreSidebar(fallback = !appState.compactLayout.matches): void
   const saved = readLayoutPreference(appState.SIDEBAR_STATE_KEY);
   setSidebar(saved === "open" ? true : saved === "closed" ? false : fallback);
 }
-export function setSidebar(open: boolean, persist = false): void {
+export function setSidebar(open: boolean, persist = false, animate = persist): void {
   if (publicState.publicView) open = false;
   const returnFocus =
     !open &&
     (element("sidebar").contains(document.activeElement) || document.activeElement === element("sidebar-toggle"));
   const openingFromToggle = open && document.activeElement === element("sidebar-toggle");
-  document.body.dataset.sidebar = open ? "open" : "closed";
+  setSidebarDock(open, animate && !publicState.publicView && !shell.compact);
   updateShell({ sidebarOpen: open, compact: appState.compactLayout.matches });
   if (persist && !publicState.publicView) storeLayoutPreference(appState.SIDEBAR_STATE_KEY, open ? "open" : "closed");
   if (!open) element("new-menu-panel").hidePopover();
@@ -464,7 +459,7 @@ export function toggleFocusMode(): void {
   if (enabled) appState.sidebarBeforeFocus = document.body.dataset.sidebar === "open";
   document.body.dataset.focus = String(enabled);
   element("focus-mode").setAttribute("aria-pressed", String(enabled));
-  setSidebar(enabled ? false : appState.sidebarBeforeFocus);
+  setSidebar(enabled ? false : appState.sidebarBeforeFocus, false, true);
   closeDocumentOutline();
   closeMenus();
 }

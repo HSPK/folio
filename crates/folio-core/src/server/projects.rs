@@ -18,6 +18,7 @@ use super::{ApiError, Library, files, hex};
 
 mod access;
 pub(super) mod api;
+mod folders;
 mod identities;
 pub(super) mod public;
 mod settings;
@@ -48,6 +49,8 @@ pub(super) struct Project {
     root: PathBuf,
     shared: Sharing,
     pages: BTreeMap<String, Sharing>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    folders: BTreeMap<String, Sharing>,
     #[serde(default)]
     attachments: BTreeMap<String, BTreeSet<String>>,
     #[serde(default = "default_image_directory")]
@@ -66,6 +69,12 @@ struct Catalog {
 }
 
 #[derive(Serialize)]
+pub(super) struct ProjectLabel {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Summary {
     code: String,
@@ -78,6 +87,8 @@ pub(super) struct Summary {
     access: Sharing,
     pages: BTreeMap<String, Sharing>,
     document_ids: BTreeMap<String, String>,
+    folders: BTreeMap<String, Sharing>,
+    folder_ids: BTreeMap<String, String>,
     image_directory: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     public_links: BTreeMap<String, PublicLinkInfo>,
@@ -97,14 +108,29 @@ impl Project {
     }
 
     fn sharing(&self, path: Option<&str>) -> Sharing {
-        path.and_then(|path| self.pages.get(path).copied())
-            .unwrap_or(self.shared)
+        let Some(path) = path else { return self.shared };
+        if let Some(level) = self.pages.get(path) {
+            return *level;
+        }
+        self.folder_rule(path).unwrap_or(self.shared)
+    }
+
+    fn folder_rule(&self, path: &str) -> Option<Sharing> {
+        if self.folders.is_empty() {
+            return None;
+        }
+        std::iter::successors(Some(path), |p| p.rsplit_once('/').map(|(parent, _)| parent))
+            .find_map(|p| self.folders.get(p).copied())
     }
 
     fn visible(&self, user: &str) -> bool {
         self.owned(user)
             || self.shared != Sharing::Private
             || self.pages.values().any(|level| *level != Sharing::Private)
+            || self
+                .folders
+                .values()
+                .any(|level| *level != Sharing::Private)
     }
 }
 
@@ -185,6 +211,7 @@ impl Registry {
                 root: self.initial_root.clone(),
                 shared: Sharing::Private,
                 pages: BTreeMap::new(),
+                folders: BTreeMap::new(),
                 attachments: BTreeMap::new(),
                 image_directory: default_image_directory(),
                 public_links: BTreeMap::new(),
@@ -266,6 +293,7 @@ impl Registry {
                     || project.name.is_empty()
                     || !project.root.is_absolute()
                     || project.pages.len() > 5000
+                    || project.folders.len() > 5000
                 {
                     return Err(ApiError::internal(
                         "The project catalog contains an invalid entry.",
@@ -273,6 +301,9 @@ impl Registry {
                 }
                 for path in project.pages.keys() {
                     files::panels::share_kind(path)?;
+                }
+                for path in project.folders.keys() {
+                    files::validate_directory_path(path)?;
                 }
                 for (path, link) in &mut project.public_links {
                     files::panels::share_kind(path)?;
@@ -376,6 +407,29 @@ impl Registry {
             .filter(|(_, p)| p.visible(&identity))
             .map(|(id, p)| self.summarize(p, id, &identity))
             .collect()
+    }
+
+    pub(super) fn search_labels(
+        &self,
+        user: &AuthenticatedUser,
+        selected: Option<&str>,
+    ) -> Result<Vec<ProjectLabel>, ApiError> {
+        let (identity, catalog) = self.catalog_for(user)?;
+        let projects: Vec<_> = catalog
+            .projects
+            .iter()
+            .filter(|(id, p)| selected.is_none_or(|key| key == id.as_str()) && p.visible(&identity))
+            .map(|(id, p)| ProjectLabel {
+                id: id.clone(),
+                name: p.name.clone(),
+            })
+            .collect();
+        if selected.is_some() && projects.is_empty() {
+            return Err(ApiError::forbidden(
+                "This project is not available to search.",
+            ));
+        }
+        Ok(projects)
     }
 
     pub(super) fn project(&self, id: &str, user: &str) -> Result<Project, ApiError> {

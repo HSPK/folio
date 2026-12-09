@@ -1,3 +1,4 @@
+import { canCreateAt, canCreateInFolder, fileAccess, movableEntry, movableSource } from "@folio/model";
 import { projectModel } from "../../state/projects";
 import { authenticationSession } from "../../state/authentication";
 import { documentSession } from "../../state/document";
@@ -9,29 +10,39 @@ export function projectWritable(path: string | undefined = documentSession.curre
     return resourceState.documentPermissions.writable;
   if (publicState.publicView) return publicState.publicWritable;
   if (authenticationSession.mode !== "users") return true;
-  return (
-    projectModel.active?.owned ||
-    ((path ? projectModel.active?.pages[path] : undefined) ?? projectModel.active?.access) === "edit"
-  );
+  const project = projectModel.active;
+  return Boolean(project && (project.owned || fileAccess(project, path ?? "") === "edit"));
 }
 
-export function projectCanCreate() {
+export function projectCreationScope() {
   if (publicState.publicView) return false;
-  return (
-    authenticationSession.mode !== "users" ||
-    Boolean(projectModel.active && (projectModel.active.owned || projectModel.active.access === "edit"))
-  );
+  return authenticationSession.mode !== "users" || (projectModel.active ?? false);
+}
+
+export function projectCanCreate(directory = "") {
+  return canCreateInFolder(projectCreationScope(), directory);
+}
+
+export function projectCanCreateAt(path: string) {
+  return canCreateAt(projectCreationScope(), path);
 }
 
 export function projectOwns() {
   return !publicState.publicView && (authenticationSession.mode !== "users" || Boolean(projectModel.active?.owned));
 }
 
+export function projectCanRename(path: string, kind: "file" | "directory") {
+  const scope = projectCreationScope();
+  return (
+    (kind !== "file" || projectWritable(path)) &&
+    (typeof scope === "boolean" ? scope : movableSource(scope, path, kind))
+  );
+}
+
 export function projectCanMove(path: string, kind: "file" | "directory", destination: string) {
-  if (!projectCanCreate() || !projectWritable(path) || !projectWritable(destination)) return false;
-  const project = projectModel.active;
-  if (authenticationSession.mode !== "users" || !project) return true;
-  const exceptions = Object.keys(project.pages);
-  if (kind === "directory" && !project.owned && exceptions.length) return false;
-  return !exceptions.some((page) => page === destination || page.startsWith(`${destination}/`));
+  const scope = projectCreationScope();
+  return (
+    (kind !== "file" || projectWritable(path)) &&
+    (typeof scope === "boolean" ? scope : movableEntry(scope, path, kind, destination))
+  );
 }

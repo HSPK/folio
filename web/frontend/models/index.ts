@@ -1,6 +1,7 @@
 export * from "./authentication";
 export * from "./document";
 export * from "./drafts";
+export * from "./folder-permissions";
 export * from "./library";
 export * from "./navigation";
 export * from "./paths";

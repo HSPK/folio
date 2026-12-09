@@ -1,20 +1,51 @@
 import { createEffect, createMemo, For, onMount, Show, untrack } from "solid-js";
 import { createIcon } from "@folio/editor-runtime";
-import { noteName, fileLabel, type FileEntry, type FileTree as Tree } from "@folio/model";
+import { canCreateInFolder, noteName, fileLabel, type FileEntry, type FileTree as Tree } from "@folio/model";
 import { orderedChildren, orderId } from "../models/tree-order";
-import { activePanelPath, libraryCatalog, libraryModel, libraryView, type PendingEntry } from "../state/library";
+import {
+  activePanelPath,
+  folderCreationScope,
+  libraryCatalog,
+  libraryModel,
+  libraryView,
+  type PendingEntry,
+} from "../state/library";
 
 /** The glyph a reader chose for this entry, or the default for its kind. */
 function entryIcon(path: string, fallback: string) {
-  const name = libraryCatalog.icons.get(path) ?? fallback;
-  const icon = createIcon(name);
-  icon.dataset.icon = name;
+  const custom = libraryCatalog.icons.get(libraryModel.originalPath(path));
   const trigger = document.createElement("span");
   trigger.className = "tree-entry-icon";
   trigger.setAttribute("role", "button");
+  trigger.tabIndex = 0;
+  if (fallback === "folder") {
+    trigger.classList.add("tree-folder-icon");
+    trigger.setAttribute("aria-label", "Toggle folder");
+    if (custom) {
+      const icon = createIcon(custom);
+      icon.dataset.icon = custom;
+      icon.classList.add("tree-folder-custom");
+      trigger.append(icon);
+    } else {
+      const closed = createIcon("folder");
+      closed.dataset.icon = "folder";
+      closed.classList.add("tree-folder-closed");
+      const opened = createIcon("folder-open");
+      opened.dataset.icon = "folder-open";
+      opened.classList.add("tree-folder-open");
+      trigger.append(closed, opened);
+    }
+    const chevron = createIcon("chevron-down");
+    chevron.dataset.icon = "chevron-down";
+    chevron.classList.add("tree-folder-chevron");
+    trigger.append(chevron);
+    return trigger;
+  }
+  const name = custom ?? fallback;
+  const icon = createIcon(name);
+  icon.dataset.icon = name;
   trigger.setAttribute("aria-label", "Change icon");
   trigger.setAttribute("aria-haspopup", "dialog");
-  trigger.tabIndex = 0;
   trigger.append(icon);
   return trigger;
 }
@@ -112,7 +143,11 @@ function InlineRename(props: { path: string; folder?: boolean }) {
 
 function FileRow(props: { file: Readonly<FileEntry> }) {
   return (
-    <li class="tree-file">
+    <li
+      class="tree-file"
+      inert={libraryModel.pendingMove(props.file.path)}
+      aria-busy={libraryModel.pendingMove(props.file.path) || undefined}
+    >
       <Show when={libraryModel.renaming(props.file.path)}>
         <InlineRename path={props.file.path} />
       </Show>
@@ -120,7 +155,6 @@ function FileRow(props: { file: Readonly<FileEntry> }) {
         type="button"
         class="file-button"
         tabIndex={-1}
-        draggable="true"
         aria-label={props.file.path}
         data-path={props.file.path}
         data-resource-id={props.file.id}
@@ -133,10 +167,6 @@ function FileRow(props: { file: Readonly<FileEntry> }) {
           {props.file.title ?? libraryModel.displayedName(props.file.path, fileLabel(props.file))}
         </span>
       </button>
-      <AddEntry
-        parent={props.file.path.slice(0, Math.max(0, props.file.path.lastIndexOf("/")))}
-        label={fileLabel(props.file)}
-      />
     </li>
   );
 }
@@ -144,19 +174,23 @@ function FileRow(props: { file: Readonly<FileEntry> }) {
 function Directory(props: { directory: Tree<Readonly<FileEntry>> }) {
   let details!: HTMLDetailsElement;
   createEffect(() => {
-    const open = Boolean(libraryView.query.trim()) || libraryCatalog.expandedFolders.has(props.directory.path);
+    const open =
+      Boolean(libraryView.query.trim()) ||
+      libraryCatalog.expandedFolders.has(libraryModel.originalPath(props.directory.path));
     if (details.open !== open) details.open = open;
   });
   const label = () => props.directory.title ?? libraryModel.displayedName(props.directory.path, props.directory.name);
   return (
-    <li>
+    <li
+      inert={libraryModel.pendingMove(props.directory.path)}
+      aria-busy={libraryModel.pendingMove(props.directory.path) || undefined}
+    >
       <Show when={libraryModel.renaming(props.directory.path)}>
         <InlineRename path={props.directory.path} folder />
       </Show>
       <details class="directory" data-path={props.directory.path} ref={details}>
         <summary
           tabIndex={-1}
-          draggable="true"
           data-entry-path={props.directory.path}
           data-resource-id={props.directory.id}
           data-entry-kind="directory"
@@ -164,7 +198,9 @@ function Directory(props: { directory: Tree<Readonly<FileEntry>> }) {
         >
           {entryIcon(props.directory.path, "folder")}
           <span class="directory-label">{label()}</span>
-          <AddEntry parent={props.directory.path} label={label()} />
+          <Show when={canCreateInFolder(folderCreationScope(), props.directory.path)}>
+            <AddEntry parent={props.directory.path} label={label()} />
+          </Show>
         </summary>
         <ul
           class="file-branch"
@@ -179,7 +215,7 @@ function Directory(props: { directory: Tree<Readonly<FileEntry>> }) {
 }
 
 function Branch(props: { tree: Tree<Readonly<FileEntry>> }) {
-  const saved = createMemo(() => libraryCatalog.order.get(orderId(props.tree)));
+  const saved = createMemo(() => libraryModel.branchOrder(orderId(props.tree), props.tree.path));
   return (
     <>
       <For each={libraryView.pending.filter((entry) => entry.parent === props.tree.path)}>
@@ -190,7 +226,11 @@ function Branch(props: { tree: Tree<Readonly<FileEntry>> }) {
           "directories" in entry ? (
             <Directory directory={entry} />
           ) : entry.panel ? (
-            <li class="tree-file">
+            <li
+              class="tree-file"
+              inert={libraryModel.pendingMove(entry.path)}
+              aria-busy={libraryModel.pendingMove(entry.path) || undefined}
+            >
               <Show when={libraryModel.renaming(entry.path)}>
                 <InlineRename path={entry.path} />
               </Show>
@@ -199,6 +239,7 @@ function Branch(props: { tree: Tree<Readonly<FileEntry>> }) {
                 class="file-button"
                 tabIndex={-1}
                 data-panel-path={entry.path}
+                data-resource-id={entry.id}
                 data-entry-path={entry.path}
                 data-entry-kind="file"
                 aria-current={activePanelPath() === entry.path ? "page" : undefined}

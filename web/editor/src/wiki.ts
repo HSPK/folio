@@ -68,7 +68,6 @@ export function wikiNodeView(path: string, transformUrl: MarkdownUrl): NodeViewC
       dom.textContent = node.attrs.label || node.attrs.target;
       if (href) dom.setAttribute("href", href);
       else dom.removeAttribute("href");
-      dom.title = href ? "Ctrl+click (Cmd+click on Mac) to open this note" : "Unsafe wiki link disabled";
     };
     update(initial);
     return {

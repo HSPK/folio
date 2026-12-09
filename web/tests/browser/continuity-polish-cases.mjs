@@ -21,15 +21,16 @@ async function uiLibrary(browser, options) {
   } catch (error) { await library.close(); throw error; }
 }
 
-test("image shortcuts synchronize custom layout without discarding pending dimensions", async ({ page, browserName }) => {
+test("image layout buttons preserve pending dimensions when applying custom size", async ({ page, browserName }) => {
   await imageFixture(page, "Image-consistent.md");
   const panel = await openImageOptions(page, { custom: true });
   const width = panel.getByRole("textbox", { name: "Image width", exact: true });
-  const layout = panel.getByRole("combobox", { name: "Image layout", exact: true });
+  const layout = panel.getByRole("button", { name: "Image layout center", exact: true });
+  await expect(panel.getByRole("combobox")).toHaveCount(0);
   await width.fill("50%");
   await panel.getByRole("button", { name: "Image layout center", exact: true }).click();
   await expect(width).toHaveValue("50%");
-  await expect(layout).toHaveValue("center");
+  await expect(layout).toHaveAttribute("aria-pressed", "true");
   await capture(page, "image-consistent-custom", browserName);
   await panel.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(page.locator(".folio-inline-image")).toHaveAttribute("data-layout", "center");
@@ -37,7 +38,49 @@ test("image shortcuts synchronize custom layout without discarding pending dimen
   await openImageOptions(page, { custom: true });
   await panel.getByRole("button", { name: "Image width 75%", exact: true }).click();
   await expect(width).toHaveValue("75%");
-  await expect(layout).toHaveValue("center");
+  await expect(layout).toHaveAttribute("aria-pressed", "true");
+});
+
+test("coarse-pointer image and link tools keep 44px targets within a narrow viewport", async ({ page, browser }) => {
+  await imageFixture(page, "Touch-tools.md");
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    storageState: await page.context().storageState(),
+  });
+  try {
+    const phone = await context.newPage();
+    const url = new URL(page.url());
+    url.hash = `token=${await page.evaluate(() => sessionStorage.getItem("folio.connection.token"))}`;
+    await phone.goto(url.href);
+    expect(await phone.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+    await phone.locator(".folio-inline-image").tap();
+    const quick = phone.locator(".folio-image-quick");
+    const check = async buttons => {
+      const bounds = await buttons.evaluateAll(nodes => nodes.map(node => {
+        const { x, width, height } = node.getBoundingClientRect();
+        return { x, width, height };
+      }));
+      expect(bounds.length).toBeGreaterThan(0);
+      for (const box of bounds) {
+        expect(box.width).toBeGreaterThanOrEqual(44);
+        expect(box.height).toBeGreaterThanOrEqual(44);
+        expect(box.x).toBeGreaterThanOrEqual(8);
+        expect(box.x + box.width).toBeLessThanOrEqual(382);
+      }
+    };
+    await expect(quick).toBeVisible();
+    await check(quick.locator(":scope > button"));
+    await phone.getByRole("button", { name: "Image size and layout", exact: true }).tap();
+    await expect(phone.locator("#folio-image-options")).toBeVisible();
+    await check(phone.locator(".folio-image-layouts > button"));
+    await expect(phone.locator("#folio-image-options")).toHaveJSProperty("scrollWidth",
+      await phone.locator("#folio-image-options").evaluate(node => node.clientWidth));
+    await openFixture(phone, "Touch-link-tools.md", "[Guide](https://example.com)\n");
+    await phone.locator(".ProseMirror a").tap();
+    const links = phone.getByRole("toolbar", { name: "Link actions" });
+    await expect(links).toBeVisible();
+    await check(links.locator("button"));
+  } finally { await context.close(); }
 });
 
 test("search keeps pending results inactive and presents readable excerpts with local progress", async ({ browser, browserName }) => {
@@ -49,7 +92,7 @@ test("search keeps pending results inactive and presents readable excerpts with 
     await fs.writeFile(path.join(library.notes, "Zzz.md"), "---\ntitle: Quartz reference\nstatus: review\n---\n\n# Quartz\n\nA **clear** [reference](Other.md).\n");
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(page.locator('[data-path="Zzz.md"]')).toBeVisible();
-    await page.locator("#sidebar-search-open").click();
+    await page.keyboard.press(`${primaryModifier}+p`);
     await expect(page.locator("#search-results button")).toHaveCount(3);
     await expect(page.locator("#search-results")).toHaveAttribute("aria-busy", "false");
     let started;
@@ -78,7 +121,7 @@ test("search keeps pending results inactive and presents readable excerpts with 
     await page.locator("#search-query").press("Enter");
     await expect(page.locator("#document-title")).toHaveText("Quartz reference");
     await expect(page.locator(".ProseMirror")).toBeFocused();
-    await page.locator("#sidebar-search-open").click();
+    await page.keyboard.press(`${primaryModifier}+p`);
     await page.locator("#search-field").selectOption("metadata");
     await page.locator("#search-query").fill("review");
     await expect(page.locator("#search-results button")).toHaveCount(1);
@@ -189,7 +232,7 @@ test("compact toolbar prioritizes the title and navigation exposes search and wo
   try {
     const [page] = library.pages;
     await page.setViewportSize({ width: 1440, height: 960 });
-    await expect(page.locator("#sidebar-search-open")).toBeVisible();
+    await expect(page.locator("#sidebar-search-open")).toHaveCount(0);
     await page.locator("#more-menu > button").click();
     await page.locator("#workspace-open").click();
     await expect(page.locator("#workspace-dialog")).toBeVisible();

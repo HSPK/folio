@@ -41,6 +41,7 @@
 .scroll-frame > [data-overlayscrollbars-viewport] { flex: 1; min-height: 0; min-width: 0; }
 #outline-scroll { overflow: auto; }
 .folio-code-scroll { position: relative; min-width: 0; overflow: hidden; }
+.folio-code-scroll pre { overscroll-behavior-x: none; }
 .folio-code-scroll > .os-scrollbar-horizontal {
   --os-size: 8px;
   --os-padding-perpendicular: 2px;

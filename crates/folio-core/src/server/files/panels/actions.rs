@@ -30,7 +30,7 @@ pub(in crate::server) async fn properties(
         let store = state.root.resource_store()?;
         let entry = store.identify(&path, ResourceKind::Asset)?;
         let snapshot = store.file_properties(&entry.id)?;
-        let writable = state.authorize(None, true).is_ok() && state.authorize(Some(&path), true).is_ok();
+        let writable = state.authorize(Some(&path), true).is_ok();
         Ok(json!({"entry":entry, "details":state.root.details(&path)?, "snapshot":snapshot, "writable":writable}))
     }).await.map(Json)
 }
@@ -55,7 +55,6 @@ pub(in crate::server) async fn save_properties(
             .lock()
             .map_err(|_| ApiError::internal("Save unavailable."))?;
         access(state, &edit.path, false)?;
-        state.authorize(None, true)?;
         state.authorize(Some(&edit.path), true)?;
         let path = state.root.canonical_file_path(&edit.path)?;
         let store = state.root.resource_store()?;
@@ -87,9 +86,8 @@ pub(in crate::server) async fn duplicate(
             .lock()
             .map_err(|_| ApiError::internal("Save unavailable."))?;
         access(state, &q.path, false)?;
+        state.authorize_creation(&q.destination)?;
         access(state, &q.destination, false)?;
-        state.authorize(None, true)?;
-        state.authorize(Some(&q.destination), true)?;
         if super::kind(&q.path) != super::kind(&q.destination)
             || std::path::Path::new(&q.path).extension()
                 != std::path::Path::new(&q.destination).extension()

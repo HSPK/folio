@@ -159,7 +159,7 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     await page.locator("#projects-open").click();
     await expect(page.locator('.project-open[data-project="default"]')).toHaveAttribute("aria-current", "true");
     await capture("desktop-projects");
-    await page.locator("#projects-close").click();
+    await page.keyboard.press("Escape");
     await openMore("share-page");
     await page.locator("#sharing-level").selectOption("publicRead");
     await capture("desktop-sharing");
@@ -195,6 +195,7 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     await expect(page.locator(".workspace-item-name")).toHaveCSS("text-align", "left");
     const kind = await page.locator("#workspace-kind").boundingBox();
     const filter = await page.locator("#workspace-filter").boundingBox();
+    expect(Math.abs(kind.height - filter.height)).toBeLessThan(1);
     expect(Math.abs(kind.y + kind.height / 2 - filter.y - filter.height / 2)).toBeLessThan(1);
     await page.locator("#workspace-close").click();
     await page.locator("#new-menu > button").click(); await page.locator("#new-from-template").click();
@@ -212,7 +213,7 @@ test("visual refinement walkthrough covers workspace controls at desktop and nar
     await page.locator("#search-close").click();
     await page.locator("#projects-open").click();
     await capture("dark-projects");
-    await page.locator("#projects-close").click();
+    await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 390, height: 680 });
     await expect(page.locator("body")).toHaveAttribute("data-sidebar", "closed");
     await capture("narrow-document");
@@ -513,12 +514,12 @@ test("hover feedback stays neutral and stable in light and dark themes", async (
       await page.locator("#projects-open").click();
       await (await projectsLoaded).body();
       const manage = page.getByRole("button", { name: "Manage notes", exact: true });
-      await expect(manage).toHaveCSS("opacity", "0.7");
-      const opacity = (await sample(manage)).opacity;
+      await expect(manage).toHaveCSS("opacity", "0");
       await page.locator(".project-open").hover();
-      expect((await sample(manage)).opacity).toBe(opacity);
-      neutral((await sample(page.locator(".project-open"))).rgba);
-      expect((await sample(page.locator(".project-open"))).rgba[3]).toBeLessThanOrEqual(24);
+      await expect(manage).toHaveCSS("opacity", "0.6");
+      neutral((await sample(page.locator(".project-row").first())).rgba);
+      expect((await sample(page.locator(".project-row").first())).rgba[3]).toBeLessThanOrEqual(24);
+      expect((await sample(page.locator(".project-open"))).rgba[3]).toBe(0);
       await page.screenshot({ path: test.info().outputPath(`${theme}-project-hover.png`), animations: "disabled" });
       await manage.click();
       await page.locator("#projects-title").click();

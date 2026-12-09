@@ -32,6 +32,10 @@ export function mountMetadata(
   region.className = "folio-metadata frontmatter";
   const details = document.createElement("details");
   const summary = document.createElement("summary");
+  // Prevent browser double/triple-click selection when rapidly toggling Properties.
+  summary.addEventListener("mousedown", (event) => {
+    if (event.detail > 1) event.preventDefault();
+  });
   const disclosure = document.createElement("span");
   disclosure.className = "folio-metadata-disclosure";
   disclosure.setAttribute("aria-hidden", "true");
@@ -136,7 +140,6 @@ export function mountMetadata(
       propertyPositions.set(key, isNode(node) ? (node.range?.[0] ?? 0) : 0);
       const editable = parsed && editableMetadataProperty(parsed, key);
       input.disabled = readOnly() || !editable || Boolean(message);
-      input.title = editable ? "" : "Edit this structured value in Source mode";
       input.placeholder = message || !editable ? "See Source mode" : key === "title" ? "Use file name" : "Not set";
       if (document.activeElement !== input) input.value = editable ? String(data[key] ?? "") : "";
     }
@@ -147,7 +150,6 @@ export function mountMetadata(
     const tagPreview = values.slice(0, 3).map((tag) => `#${tag}`);
     if (values.length > 3) tagPreview.push(`+${values.length - 3}`);
     preview.textContent = message ? "" : tagPreview.join("  ") || (status ? "" : title);
-    digest.title = [badge.textContent, preview.textContent].filter(Boolean).join(" · ");
     if (message) summary.setAttribute("aria-describedby", warning.id);
     else summary.removeAttribute("aria-describedby");
     showWarning(message ? `${message} — Check the front matter in Source mode.` : "");

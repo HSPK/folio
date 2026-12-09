@@ -32,6 +32,7 @@ export function tableResizers(
     frame = 0;
     const row = table.rows[0];
     if (row?.cells.length !== columns) return;
+    if (!layout.widths.length) applyTableLayout(table, columns, layout);
     const base = sheet.getBoundingClientRect().left;
     const rects = Array.from(row.cells, (cell) => cell.getBoundingClientRect());
     for (const [i, r] of rects.entries()) {
@@ -104,7 +105,7 @@ export function tableResizers(
     sync(count: number) {
       if (count === columns) {
         // Intrinsic column widths can change after text edits without resizing the overall table.
-        if (!layout.wrap && !layout.widths.length) schedule();
+        if (!layout.widths.length) apply();
         return;
       }
       finish(false);

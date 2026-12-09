@@ -27,6 +27,10 @@ test("tables align with paragraph edges without losing row or column controls", 
     for (const axis of ["row", "column"]) {
       const menu = await openTableTools(page, 0, axis);
       await expect(menu.getByRole("menuitem", { name: axis === "row" ? "Insert above" : "Insert left", exact: true })).toBeVisible();
+      const danger = menu.getByRole("group", { name: "Destructive table actions" });
+      await expect(danger.getByRole("menuitem")).toHaveCount(2);
+      await expect(danger.getByRole("menuitem", { name: "Clear contents", exact: true })).toBeVisible();
+      await expect(danger).toHaveCSS("border-top-width", "1px");
       await menu.press("Escape");
     }
     expect(await page.locator(".folio-live-scroll").evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThan(2);
@@ -287,4 +291,42 @@ test("the whole-table menu follows its grip while scrolling without moving the c
   }).toBeLessThan(1);
   await expect(table.locator(".selectedCell")).toHaveCount(0);
   await expect(table.locator(".folio-table-selection")).toBeHidden();
+});
+
+test("wide tables scroll horizontally by default in Live and Read views without overflowing the page", async ({ page }) => {
+  const wide = [
+    "| 指标名称 | 基线特征 (均值±标准差) | 粗模型 HR (95% CI) | 多因素模型 1 HR (95% CI) | 多因素模型 2 HR (95% CI) | 亚组敏感性分析说明 |",
+    "| --- | --- | --- | --- | --- | --- |",
+    "| 心血管事件 | 124.5 ± 18.2 | 1.32 (1.14–1.52) | 1.24 (1.08–1.42) | 1.19 (1.03–1.37) | 校正年龄性别后仍显著 |",
+    "",
+    "| Service | Endpoint | Token | Status |",
+    "| --- | --- | --- | --- |",
+    "| Sync | https://folio.example.com/api/v1/workspaces/default/documents/wide-table-horizontal-scroll-endpoint | sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 | Active |",
+    "",
+    "Tail.\n\n".repeat(45),
+    "",
+  ].join("\n");
+  await openFixture(page, "Wide-table-scroll.md", wide);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const view of ["rich", "preview"]) {
+      await chooseView(page, view);
+      const scrollers = page.locator(view === "rich" ? ".folio-table-scroll" : ".folio-reading-table");
+      await expect(scrollers).toHaveCount(2);
+      for (const index of [0, 1]) {
+        const scroller = scrollers.nth(index);
+        await expect.poll(() => scroller.evaluate(node => node.scrollWidth > node.clientWidth + 20)).toBe(true);
+        await expect(scroller).toHaveCSS("overscroll-behavior-x", "none");
+        await expect(scroller).toHaveCSS("scrollbar-width", "thin");
+        const moved = await scroller.evaluate(node => { node.scrollLeft = 120; return node.scrollLeft; });
+        expect(moved).toBeGreaterThan(20);
+      }
+      const outer = page.locator(view === "rich" ? ".folio-live-scroll" : "#preview");
+      expect(await outer.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThan(2);
+      await outer.evaluate(node => { node.scrollTop = 0; });
+      await scrollers.first().hover();
+      await page.mouse.wheel(0, 210);
+      await expect.poll(() => outer.evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    }
+  }
 });

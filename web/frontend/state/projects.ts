@@ -11,6 +11,8 @@ function ownedProject(project: Project): Project {
   return Object.freeze({
     ...project,
     pages: Object.freeze({ ...project.pages }),
+    folders: Object.freeze({ ...project.folders }),
+    folderIds: Object.freeze({ ...project.folderIds }),
     documentIds: project.documentIds ? Object.freeze({ ...project.documentIds }) : undefined,
     publicLinks: project.publicLinks
       ? Object.freeze(

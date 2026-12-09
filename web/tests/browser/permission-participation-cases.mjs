@@ -95,6 +95,9 @@ test("only another authorized identity activates collaboration and pending solo 
       await expect(page.locator(".collaboration-avatar")).toHaveCount(3);
     }
     expect(await fs.readFile(path.join(library.notes, "Shared.md"), "utf8")).toContain("Keep the local edit.");
+    await alice.locator("#editor").fill("After the handoff");
+    // A socket can skip its own edit, but not another socket for the same account.
+    for (const page of [same.page, other.page]) await expect(page.locator("#editor")).toHaveValue("After the handoff");
   } finally { await same.context.close(); await other.context.close(); await library.close(); }
 });
 
@@ -178,12 +181,12 @@ test("a delayed handoff cannot save or enter collaboration in a subsequently ope
     await alice.locator("#editor").fill("# Old document draft\n");
     await alice.waitForFunction(() => window.draftEncryptionBlocked);
     await other.page.goto(await userDocumentUrl(other.context, library.url, "Shared.md"));
-    await expect(alice.locator("#editor")).toBeDisabled();
+    await expect(alice.locator("#editor")).not.toBeEditable();
     await alice.locator('[data-path="Other.md"]').click();
     await expect(alice.locator("#document-title")).toHaveText("Other");
     await expect(alice.locator("[data-confirmation-region]:visible")).toHaveCount(0);
     expect(await fs.readFile(path.join(library.notes, "Shared.md"), "utf8")).toBe("# Old document draft\n");
-    await expect(alice.locator("#editor")).toBeEnabled();
+    await expect(alice.locator("#editor")).toBeEditable();
     const target = await userResourceId(alice.context(), library.url, "Other.md");
     let saves = 0;
     alice.on("request", (request) => {

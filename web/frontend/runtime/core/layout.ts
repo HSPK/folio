@@ -32,6 +32,41 @@ export function storeLayoutPreference(key: string, value: string | number): void
   }
 }
 
+function dockAnchor(panes: HTMLElement) {
+  if (panes.dataset.view === "rich") return panes.querySelector<HTMLElement>(".folio-live-page");
+  if (panes.dataset.view === "preview") return element("preview");
+  return panes.querySelector<HTMLElement>(".is-virtual-source .cm-content") ?? element("editor");
+}
+
+export function setSidebarDock(open: boolean, animate: boolean): void {
+  const state = open ? "open" : "closed";
+  if (document.body.dataset.sidebar === state) return;
+  const panes = element("document-panes");
+  const motion =
+    animate && !appState.compactLayout.matches && document.body.dataset.sidebar ? getComputedStyle(panes) : null;
+  const duration = parseFloat(
+    motion?.getPropertyValue(open ? "--motion-layout-duration" : "--motion-panel-duration") ?? "0",
+  );
+  const anchor =
+    duration && !panes.hidden && !panes.parentElement?.hasAttribute("data-file-open") ? dockAnchor(panes) : null;
+  // Measure the visible text edge, including an unfinished slide. Commit wrapping once,
+  // then move only the painted pane; menus and the sidebar toggle stay at their real anchors.
+  const textEdge = (node: HTMLElement) =>
+    node.getBoundingClientRect().left + parseFloat(getComputedStyle(node).paddingLeft);
+  const before = anchor && anchor.getClientRects().length ? textEdge(anchor) : null;
+  appState.sidebarDockAnimation?.cancel();
+  appState.sidebarDockAnimation = undefined;
+  document.body.dataset.sidebar = state;
+  if (before === null || !anchor || !motion) return;
+  const delta = before - textEdge(anchor);
+  if (Math.abs(delta) > 0.5) {
+    appState.sidebarDockAnimation = panes.animate([{ translate: `${delta}px 0` }, { translate: "0px 0" }], {
+      duration,
+      easing: motion.getPropertyValue(open ? "--motion-easing" : "--motion-exit-easing").trim(),
+    });
+  }
+}
+
 function visibleSidebarWidth(width: number) {
   const viewportMaximum = Math.max(appState.SIDEBAR_MIN, window.innerWidth - 320);
   return Math.round(Math.min(appState.SIDEBAR_MAX, viewportMaximum, Math.max(appState.SIDEBAR_MIN, width)));

@@ -281,6 +281,10 @@ test("properties retain newer edits, advance their revision and protect accident
     };
     await open();
     await page.locator("#file-property-title").fill("A useful title");
+    await page.getByRole("button", { name: "Close properties", exact: true }).click();
+    await expect(page.locator("#details-dialog [data-confirmation-region]")).toBeVisible();
+    await confirmDialog(page, { accept: false });
+    await expect(page.locator("#file-property-title")).toHaveValue("A useful title");
     await page.locator("#close-details").click();
     await expect(page.locator("#details-dialog [data-confirmation-region]")).toBeVisible();
     await confirmDialog(page, { accept: false });
@@ -383,12 +387,163 @@ for (const platform of ["MacIntel", "Linux x86_64"]) {
     const modifier = platform === "MacIntel" ? "⌘" : "Ctrl";
     await page.locator("#settings-command-shortcut").selectOption("primary-shift-p");
     await expect(page.locator("#command-palette-open kbd")).toHaveText(`${modifier}+Shift+P`);
-    await expect(page.locator("#command-palette-open")).toHaveAttribute("title", `Commands (${modifier}+Shift+P)`);
-    await expect(page.locator("#sidebar-hide")).toHaveAttribute("title", `Close sidebar (${modifier}+Shift+L)`);
+    await expect(page.locator("#workspace-search-open kbd")).toHaveText(`${modifier}+P`);
+    await expect(page.locator("#command-palette-open")).not.toHaveAttribute("title");
+    await expect(page.locator("#sidebar-hide")).not.toHaveAttribute("title");
     await page.locator("#settings-cancel").click();
     await expect(page.locator("#command-palette-open kbd")).toHaveText(`${modifier}+K`);
   });
 }
+
+test("UI controls omit native hover titles and rapid menu or properties toggles do not select text", async ({ page }) => {
+  await openFixture(
+    page,
+    "NoHoverOrSelection.md",
+    "---\ntitle: NoHoverOrSelection\nstatus: Draft\ntags:\n  - ui\n---\n\n# Heading\n\n[Second note](Second.md)\n",
+  );
+  const titleCount = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("[title]")).filter(node => node.tagName !== "IMG" && node.tagName !== "IFRAME").length,
+  );
+  expect(titleCount).toBe(0);
+
+  const moreTrigger = page.locator("#more-menu > button");
+  await moreTrigger.click({ clickCount: 2, delay: 20 });
+  await expect(page.locator("#more-actions-panel")).not.toBeVisible();
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
+
+  await moreTrigger.click();
+  await expect(page.locator("#more-actions-panel")).toBeVisible();
+  const recoverySummary = page.locator("#more-recovery > summary");
+  await recoverySummary.click({ clickCount: 2, delay: 20 });
+  await expect(page.locator("#more-recovery")).not.toHaveAttribute("open", "");
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
+
+  await moreTrigger.click();
+  await expect(page.locator("#more-actions-panel")).not.toBeVisible();
+
+  const propertiesSummary = page.locator(".folio-metadata > details > summary");
+  await propertiesSummary.click({ clickCount: 2, delay: 20 });
+  await expect(page.locator(".folio-metadata > details")).not.toHaveAttribute("open", "");
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
+
+  await propertiesSummary.click({ clickCount: 3, delay: 20 });
+  await expect(page.locator(".folio-metadata > details")).toHaveAttribute("open", "");
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
+
+  await page.locator("#file-list button.file-button", { hasText: "NoHoverOrSelection" }).first().click({ button: "right" });
+  await page.locator("#file-context-menu").getByRole("menuitem", { name: "Properties", exact: true }).click();
+  await expect(page.locator("#details-dialog")).toBeVisible();
+  await page.locator("#details-close").click({ clickCount: 2, delay: 20 });
+  await expect(page.locator("#details-dialog")).not.toBeVisible();
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
+});
+
+test("mobile sidebar adapts touch taps to directly toggle folders, close on active note, swipe close, and long-press reorder", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    const folder = "Mobile list";
+    await fs.mkdir(path.join(root, folder), { recursive: true });
+    await Promise.all([
+      fs.writeFile(path.join(root, folder, "Alpha.md"), "# Alpha\n\n## Section\n"),
+      fs.writeFile(path.join(root, folder, "Beta.md"), "# Beta\n"),
+    ]);
+    await openFixture(page, `${folder}/Alpha.md`, "# Alpha\n\n## Section\n");
+    await expect(page.locator("body")).toHaveAttribute("data-sidebar", "closed");
+    await page.locator("#sidebar-toggle").tap();
+    await expect(page.locator("body")).toHaveAttribute("data-sidebar", "open");
+
+    // Tapping a folder anywhere (including its icon area) directly collapses/expands without opening icon popup.
+    const details = page.locator(`details.directory[data-path="${folder}"]`);
+    const summary = details.locator(":scope > summary");
+    const wasOpen = await details.evaluate((el) => el.open);
+    await summary.tap({ position: { x: 20, y: 20 } });
+    await expect(page.locator("#entry-icon-popup")).not.toBeVisible();
+    await expect.poll(() => details.evaluate((el) => el.open)).toBe(!wasOpen);
+    if (wasOpen) await summary.tap();
+    await expect.poll(() => details.evaluate((el) => el.open)).toBe(true);
+
+    // Long-press + touch drag live-reorders siblings immediately without waiting for release.
+    const row = (name) => page.locator(`[data-entry-path="${folder}/${name}"]`);
+    const siblings = () => page.locator(`details[data-path="${folder}"] > ul > li`)
+      .evaluateAll((items) => items.map((li) => li.querySelector("[data-entry-path]").dataset.entryPath.split("/").pop()));
+    await expect.poll(siblings).toEqual(["Alpha.md", "Beta.md"]);
+    const betaBox = await row("Beta.md").boundingBox();
+    const alphaBox = await row("Alpha.md").boundingBox();
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+    await touch("touchStart", [{ x: betaBox.x + 40, y: betaBox.y + betaBox.height / 2 }]);
+    await expect(page.locator(".tree-drag-ghost")).toBeVisible();
+    await touch("touchMove", [{ x: alphaBox.x + 40, y: alphaBox.y + 4 }]);
+    await expect.poll(siblings).toEqual(["Beta.md", "Alpha.md"]);
+    await touch("touchEnd", []);
+    await cdp.detach();
+    await expect(page.locator(".tree-drag-ghost")).toHaveCount(0);
+
+    // Tapping the already-open active note directly closes the sidebar on mobile.
+    await row("Alpha.md").tap();
+    await expect(page.locator("body")).toHaveAttribute("data-sidebar", "closed");
+
+    // Swiping left on the open sidebar closes it directly.
+    await page.locator("#sidebar-toggle").tap();
+    await expect(page.locator("body")).toHaveAttribute("data-sidebar", "open");
+    const sb = await page.locator("#sidebar").boundingBox();
+    await page.evaluate(({ x, y }) => {
+      const el = document.getElementById("sidebar");
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 9, pointerType: "touch", button: 0, clientX: x, clientY: y }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 9, pointerType: "touch", buttons: 1, clientX: x - 90, clientY: y }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 9, pointerType: "touch", button: 0, clientX: x - 90, clientY: y }));
+    }, { x: sb.x + sb.width - 24, y: sb.y + sb.height / 2 });
+    await expect(page.locator("body")).toHaveAttribute("data-sidebar", "closed");
+
+    // Tapping the outline tab directly toggles open and closed on touch.
+    await page.locator("#outline-tab").tap();
+    await expect(page.locator("#document-outline")).toHaveAttribute("data-open", "");
+    await page.locator("#outline-tab").tap();
+    await expect(page.locator("#document-outline")).not.toHaveAttribute("data-open", "");
+  } finally { await context.close(); }
+});
+
+test("folder icon merges with expand chevron on hover and switches to open folder when expanded", async ({ page }) => {
+  const folder = "Merged folder";
+  await fs.mkdir(path.join(root, folder), { recursive: true });
+  await fs.writeFile(path.join(root, folder, "Child.md"), "# Child\n");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  const details = page.locator(`details.directory[data-path="${folder}"]`);
+  const summary = details.locator(":scope > summary");
+  const closed = summary.locator('svg[data-icon="folder"]');
+  const opened = summary.locator('svg[data-icon="folder-open"]');
+  const chevron = summary.locator('svg[data-icon="chevron-down"]');
+
+  expect(await summary.evaluate((el) => getComputedStyle(el, "::before").content)).toBe("none");
+  await expect(closed).toHaveCSS("opacity", "1");
+  await expect(opened).toHaveCSS("opacity", "0");
+  await expect(chevron).toHaveCSS("opacity", "0");
+
+  await summary.hover();
+  await expect(chevron).toHaveCSS("opacity", "1");
+  await expect(closed).toHaveCSS("opacity", "0");
+  await expect(opened).toHaveCSS("opacity", "0");
+
+  await summary.locator(".tree-folder-icon").click();
+  await expect.poll(() => details.evaluate((el) => el.open)).toBe(true);
+  await expect(page.locator("#entry-icon-popup")).not.toBeVisible();
+  await expect(chevron).toHaveCSS("opacity", "1");
+
+  await page.mouse.move(1100, 100);
+  await expect(opened).toHaveCSS("opacity", "1");
+  await expect(closed).toHaveCSS("opacity", "0");
+  await expect(chevron).toHaveCSS("opacity", "0");
+
+  await summary.hover();
+  await expect(chevron).toHaveCSS("opacity", "1");
+  await expect(opened).toHaveCSS("opacity", "0");
+  await summary.locator(".tree-folder-icon").click();
+  await expect.poll(() => details.evaluate((el) => el.open)).toBe(false);
+  await page.mouse.move(1100, 100);
+  await expect(closed).toHaveCSS("opacity", "1");
+  await expect(opened).toHaveCSS("opacity", "0");
+});
 
 for (const width of [390, 651, 1440]) {
   test(`real menus, settings, and link feedback remain usable in light and dark at ${width}px`, async ({ browser }) => {

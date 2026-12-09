@@ -1,5 +1,6 @@
 export type ProjectSharing = "private" | "read" | "edit";
-export type DocumentSharing = ProjectSharing | "inherit" | "publicRead" | "publicEdit";
+export type FolderSharing = ProjectSharing | "inherit";
+export type DocumentSharing = FolderSharing | "publicRead" | "publicEdit";
 export type ProjectSource = "new" | "folder";
 
 export interface ProjectLink {
@@ -19,6 +20,8 @@ export interface Project {
   readonly owner?: string;
   readonly access?: ProjectSharing;
   readonly pages: Readonly<Record<string, ProjectSharing>>;
+  readonly folders: Readonly<Record<string, ProjectSharing>>;
+  readonly folderIds: Readonly<Record<string, string>>;
   readonly documentIds?: Readonly<Record<string, string>>;
   readonly publicLinks?: Readonly<Record<string, ProjectLink>>;
 }
@@ -33,6 +36,7 @@ export interface ProjectPatch {
 export type ProjectChange =
   | { readonly action: "create"; readonly name: string; readonly kind: ProjectSource; readonly source?: string }
   | ({ readonly action: "share"; readonly id: string } & ProjectPatch)
+  | { readonly action: "folder"; readonly id: string; readonly folder: string; readonly permission: FolderSharing }
   | {
       readonly action: "document";
       readonly id: string;
@@ -52,9 +56,10 @@ export function projectSharing(value: string): ProjectSharing {
   return value;
 }
 export function documentSharing(value: string): DocumentSharing {
-  if (value === "inherit" || value === "publicRead" || value === "publicEdit") return value;
-  return projectSharing(value);
+  if (value === "publicRead" || value === "publicEdit") return value;
+  return folderSharing(value);
 }
+export const folderSharing = (value: string): FolderSharing => (value === "inherit" ? value : projectSharing(value));
 export function projectSource(value: string): ProjectSource {
   if (value !== "new" && value !== "folder") throw new Error("Choose new or folder as the project source.");
   return value;

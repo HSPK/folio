@@ -2,6 +2,10 @@ export function normalizeNotePath(path: string) {
   return path.replace(/\\/g, "/");
 }
 
+export function parentDirectory(path: string) {
+  return path.slice(0, Math.max(0, path.lastIndexOf("/")));
+}
+
 export function noteName(path: string) {
   const name = normalizeNotePath(path).split("/").at(-1) ?? "";
   return name.replace(/\.(?:md|markdown)$/i, "") || name;

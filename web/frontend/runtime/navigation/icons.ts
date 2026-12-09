@@ -89,7 +89,12 @@ export function initializeEntryIcons(onChosen: () => void): void {
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        event.target.click();
+        if (event.target.classList.contains("tree-folder-icon")) {
+          const details = event.target.closest<HTMLDetailsElement>("details.directory");
+          if (details) details.open = !details.open;
+        } else {
+          event.target.click();
+        }
       }
     },
     true,
@@ -99,9 +104,11 @@ export function initializeEntryIcons(onChosen: () => void): void {
     "click",
     (event) => {
       if (!(event.target instanceof Element)) return;
+      if (appState.compactLayout.matches || window.matchMedia("(pointer: coarse)").matches) return;
       const icon = event.target.closest<HTMLElement>(".tree-entry-icon");
-      const row = icon?.closest<HTMLElement>("[data-entry-path]");
-      if (!row?.dataset.entryPath || !icon) return;
+      if (!icon || icon.classList.contains("tree-folder-icon")) return;
+      const row = icon.closest<HTMLElement>("[data-entry-path]");
+      if (!row?.dataset.entryPath) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       onChosen();

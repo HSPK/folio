@@ -70,7 +70,7 @@ async function openShareCenter(): Promise<void> {
             if (!project?.owned) throw new Error("Project unavailable");
             dialog.close();
             handedOff = true;
-            await openSharing(project, link.path, link.document);
+            await openSharing(project, { kind: "document", path: link.path, document: link.document });
           } catch (errorCause) {
             if (isAbortError(errorCause) || owner.aborted || !authenticationSession.isCurrent(scope)) return;
             const error = errorContext(errorCause);

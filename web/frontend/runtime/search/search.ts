@@ -43,7 +43,6 @@ export function initializeSearchSearch(): void {
   updateSearchUi({ pending: false });
   searchResultKey = null;
   listen(element("workspace-search-open"), "click", () => void openWorkspaceSearch());
-  listen(element("sidebar-search-open"), "click", () => void openWorkspaceSearch());
   listen(element("search-close"), "click", () => searchDialog.close());
   listen(searchDialog, "close", () => {
     clearTimer(searchTimer);

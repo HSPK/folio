@@ -19,6 +19,7 @@ impl ProjectStore {
     pub(in crate::server) fn recycle_entry(
         &self,
         members: &[Resource],
+        manifest: &[u8],
         size: u64,
         version: &str,
         actor: &str,
@@ -26,10 +27,7 @@ impl ProjectStore {
         verify: impl FnOnce() -> Result<(), ApiError>,
     ) -> Result<i64, ApiError> {
         let root = &movement.resource;
-        let manifest = compress(
-            &serde_json::to_vec(members)
-                .map_err(|_| ApiError::internal("Could not encode the recycle manifest."))?,
-        )?;
+        let manifest = compress(manifest)?;
         self.store.with(|conn| {
             let tx = conn.transaction().map_err(db_error)?;
             tx.execute("INSERT INTO trash(project,path,content,size,version,kind,actor,deleted,resource_id)

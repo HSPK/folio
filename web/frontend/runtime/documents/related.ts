@@ -99,7 +99,6 @@ export async function openBacklinks(document = documentSession.current?.id): Pro
       ...references.map((reference: Backlink) => {
         const button = createButton({ label: reference.title ?? reference.path });
 
-        button.title = reference.path;
         button.addEventListener("click", () => {
           element("backlinks-dialog").close();
           void navigateTo(reference.id);

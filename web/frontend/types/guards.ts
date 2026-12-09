@@ -1,7 +1,21 @@
 import { isResourceId } from "@folio/model";
+import type { SourceChanges } from "@folio/editor-runtime";
 import type { DocumentPayload, FileEntry, WorkspaceNote } from "./domain";
 import { isRecord } from "../../shared/objects";
 export { isRecord } from "../../shared/objects";
+
+export function isSourceChanges(value: unknown): value is SourceChanges {
+  return (
+    isRecord(value) &&
+    Number.isSafeInteger(value.beforeLength) &&
+    Number.isSafeInteger(value.afterLength) &&
+    Array.isArray(value.ranges) &&
+    value.ranges.every(
+      (range: unknown) =>
+        isRecord(range) && ["fromA", "toA", "fromB", "toB"].every((key) => Number.isSafeInteger(range[key])),
+    )
+  );
+}
 
 /** Check document identity and content before accepting an editor baseline. */
 export function isDocumentPayload(value: unknown): value is DocumentPayload {

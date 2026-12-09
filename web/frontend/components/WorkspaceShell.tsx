@@ -73,7 +73,6 @@ export function WorkspaceShell() {
               maxLength="64"
               pattern={"[A-Za-z0-9][A-Za-z0-9._\\-]{2,63}"}
               aria-describedby="auth-username-hint"
-              title="3-64 characters. Start with a letter or number; letters, numbers, dots, underscores and hyphens are allowed."
             />
             <p id="auth-username-hint" class="form-hint" hidden>
               3–64 letters, numbers, dots, underscores or hyphens. Start with a letter or number.
@@ -149,7 +148,6 @@ export function WorkspaceShell() {
         hidden={!shell.sidebarOpen || !shell.compact}
         onClick={() => setSidebar(false, true)}
       ></button>
-      <div id="collaboration-cursors" aria-hidden="true"></div>
     </>
   );
 }

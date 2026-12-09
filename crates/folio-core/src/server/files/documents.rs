@@ -85,6 +85,20 @@ pub(super) struct DocumentCache {
 }
 
 impl Root {
+    pub(in crate::server) fn referenced_assets(
+        &self,
+        path: &str,
+    ) -> Result<std::collections::BTreeSet<String>, ApiError> {
+        // An internal ACL scan needs only the current source, not a document
+        // identity, a rendered preview, or an entry in the shared document cache.
+        let (mut file, _) = self.open_document(path)?;
+        let bytes = read_limited(&mut file, MAX_DOCUMENT_BYTES, "Markdown files")?;
+        validate_content(&bytes)?;
+        let text = std::str::from_utf8(bytes.strip_prefix(BOM).unwrap_or(&bytes))
+            .map_err(|_| ApiError::bad_request("The Markdown file is not valid UTF-8."))?;
+        Ok(markdown::referenced_assets(path, text))
+    }
+
     pub(in crate::server) fn source_document(&self, path: &str) -> Result<Document, ApiError> {
         let (mut file, fingerprint) = self.open_document(path)?;
         if let Ok(mut cache) = self.document_cache.lock() {

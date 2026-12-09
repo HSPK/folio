@@ -11,7 +11,6 @@ import { closestElement, createButton, nodeElement } from "./dom.ts";
 import { errorMessage } from "./errors.ts";
 import type { Lifetime } from "../../shared/lifetime.ts";
 import { buttonFeedback, resetButtonFeedback } from "../../shared/feedback.ts";
-import { primaryShortcut } from "../../shared/keyboard.ts";
 import { setToolVisibility } from "./node-toolbar.ts";
 interface LinkRange {
   from: number;
@@ -73,11 +72,6 @@ function linkRangeAt(state: EditorState, position: number): LinkRange | null {
   const to = parts[last].to;
   return { from, to, href: mark.attrs.href, label: state.doc.textBetween(from, to), wiki: false, attrs: mark.attrs };
 }
-export function linkTitle(available: boolean) {
-  return available
-    ? `${primaryShortcut("click")} to open; tap or click for link options`
-    : "Link unavailable. Check its target in Link actions.";
-}
 export function linkMarkView(mark: Mark, path: string, transformUrl: MarkdownUrl): MarkView {
   const dom = document.createElement("a");
   dom.draggable = false;
@@ -86,7 +80,6 @@ export function linkMarkView(mark: Mark, path: string, transformUrl: MarkdownUrl
   const href = target ? transformUrl(target, path) : null;
   if (href) dom.setAttribute("href", href);
   dom.rel = "noopener noreferrer";
-  dom.title = linkTitle(Boolean(href));
   return {
     dom,
     contentDOM: dom,
@@ -94,7 +87,7 @@ export function linkMarkView(mark: Mark, path: string, transformUrl: MarkdownUrl
       mutation.type === "attributes" &&
       mutation.target === dom &&
       mutation.attributeName !== null &&
-      ["href", "title", "data-note-url"].includes(mutation.attributeName),
+      ["href", "data-note-url"].includes(mutation.attributeName),
   };
 }
 export function createLinkTools({

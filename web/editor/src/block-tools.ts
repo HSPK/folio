@@ -202,12 +202,12 @@ export function createBlockTools({
           ? (current.dom.parentElement ?? current.dom)
           : current.dom;
     const left = edge.getBoundingClientRect().left;
-    const gripWidth = Math.min(20, Math.max(14, left - viewport.left - 30));
+    const gripWidth = Math.min(24, Math.max(14, Math.floor((left - viewport.left - 3) / 2)));
     const width = gripWidth * 2 + 1;
-    const x = Math.max(viewport.left + 1, left - width - 6);
+    const x = Math.max(viewport.left + 1, left - width - (left - viewport.left > 64 ? 8 : 4));
     // Centre on the block's first line, whatever its type size, rather than hanging from its top edge.
     const line = firstLine(current.dom, bounds);
-    const y = Math.max(viewport.top + 2, Math.min(line - 12, viewport.bottom - 26));
+    const y = Math.max(viewport.top + 2, Math.min(line - 14, viewport.bottom - 30));
     controls.style.setProperty("--folio-grip-width", `${gripWidth}px`);
     controls.style.width = `${width}px`;
     controls.style.left = `${x}px`;
@@ -244,7 +244,6 @@ export function createBlockTools({
       current = { ...block, view, handle };
       unregister = menu.register(grip, handle);
       grip.setAttribute("aria-label", `${label} actions`);
-      grip.title = "Actions";
       grip.setAttribute("aria-controls", node.type.name === "table" ? "folio-table-tools" : toolbar.id);
       grip.dataset.blockType = node.type.name;
     }

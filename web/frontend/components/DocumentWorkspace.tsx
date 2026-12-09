@@ -10,6 +10,7 @@ import { openCommandPanel } from "../runtime/core/commands";
 import { setPageWidth } from "../runtime/core/layout";
 import { navigateTo } from "../runtime/documents/navigation";
 import { createTreeEntry } from "../runtime/navigation/creation";
+import { downloadCurrentDocument } from "../runtime/navigation/file-actions";
 import { copyText, setView } from "../runtime/navigation/files";
 import { element } from "../types/elements";
 import { AppMenu, IconButton } from "./primitives";
@@ -36,7 +37,6 @@ export function DocumentWorkspace() {
     >
       <IconButton
         id="sidebar-toggle"
-        title={`Show sidebar (${primaryShortcut("Shift+L")})`}
         label="Show sidebar"
         icon="sidebar"
         aria-controls="sidebar"
@@ -55,11 +55,10 @@ export function DocumentWorkspace() {
               id="panel-more"
               label="File actions"
               icon="more-horizontal"
-              title="More actions"
               aria-haspopup="menu"
               aria-controls="file-context-menu"
             />
-            <IconButton id="panel-close" title="Close file" label="Close file panel" icon="x" />
+            <IconButton id="panel-close" label="Close file panel" icon="x" />
           </header>
           <div id="panel-body" tabIndex={-1}></div>
         </div>
@@ -72,7 +71,6 @@ export function DocumentWorkspace() {
             type="button"
             popovertarget="more-actions-panel"
             class="icon-button more-menu-trigger"
-            title={`${shell.title} · More actions`}
             aria-label={shell.modified ? "More actions · Unsaved changes" : "More actions"}
             aria-controls="more-actions-panel"
           >
@@ -81,7 +79,7 @@ export function DocumentWorkspace() {
           </button>
           <div id="more-actions-panel" class="popup-panel" popover="auto" inert>
             <div class="more-menu-scroll">
-              <h1 id="document-title" title={shell.title}>
+              <h1 id="document-title">
                 <span id="document-name">
                   <Show when={folder()}>
                     <span class="document-folder">{folder()}</span>
@@ -127,6 +125,15 @@ export function DocumentWorkspace() {
                 </button>
                 <button id="copy-text" type="button" data-menu-icon="copy" onClick={() => copyText()} disabled>
                   Copy Markdown
+                </button>
+                <button
+                  id="download-document"
+                  type="button"
+                  data-menu-icon="download"
+                  onClick={() => downloadCurrentDocument()}
+                  disabled
+                >
+                  Download
                 </button>
                 <button id="workspace-favorite" type="button" data-menu-icon="star" hidden>
                   Add to favorites
@@ -280,9 +287,7 @@ export function DocumentWorkspace() {
             </div>
             <div class="menu-group menu-stats" role="group" aria-label="Statistics" hidden={!shell.statistics}>
               <p class="menu-stat" data-menu-icon="text">
-                <span id="editor-stats" title={shell.statisticsDetail}>
-                  {shell.statistics}
-                </span>
+                <span id="editor-stats">{shell.statistics}</span>
                 <small>{shell.statisticsDetail.split(" · ").slice(0, 2).join(" · ")}</small>
               </p>
             </div>
@@ -338,6 +343,7 @@ export function DocumentWorkspace() {
           <span id="preview-status" class="visually-hidden" role="status"></span>
           <article id="preview" class="markdown-body preview-body" tabIndex="0" aria-label="Markdown preview"></article>
         </section>
+        <div id="collaboration-cursors" aria-hidden="true"></div>
       </div>
       <aside id="document-outline" class="document-outline" aria-label="On this page" hidden>
         <button
@@ -347,7 +353,6 @@ export function DocumentWorkspace() {
           aria-label="Document outline"
           aria-controls="outline-panel"
           aria-expanded="false"
-          title={`Document outline (${primaryShortcut("Shift+1")})`}
         >
           <span id="outline-rail" class="outline-rail" aria-hidden="true"></span>
         </button>

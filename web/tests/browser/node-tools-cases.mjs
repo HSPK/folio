@@ -54,7 +54,9 @@ test("image size and layout round-trip through safe HTML, preview, reload and un
   const tools = await imageTools(page);
   await openImageOptions(page, { custom: true });
   await tools.getByRole("textbox", { name: "Image width", exact: true }).fill("50%");
-  await tools.getByRole("combobox", { name: "Image layout", exact: true }).selectOption("center");
+  await tools.getByRole("button", { name: "Image layout center", exact: true }).click();
+  await expect(tools.getByRole("button", { name: "Image layout center", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const aligned = await page.locator("#editor").inputValue();
   await tools.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(page.locator("#document-panes")).toHaveAttribute("data-view", "rich");
   await expect(page.locator("#editor")).toHaveValue(/<img .*style="width:50%;display:block;margin-left:auto;margin-right:auto"/);
@@ -63,7 +65,12 @@ test("image size and layout round-trip through safe HTML, preview, reload and un
   const paragraph = page.locator(".ProseMirror > p").first();
   await expect.poll(async () => (await image.boundingBox()).width / (await paragraph.boundingBox()).width).toBeCloseTo(0.5, 1);
   await page.keyboard.press(`${primaryModifier}+z`);
+  await expect(page.locator("#editor")).toHaveValue(aligned);
+  await expect(image).toHaveAttribute("data-layout", "center");
+  await page.keyboard.press(`${primaryModifier}+z`);
   await expect(page.locator("#editor")).toHaveValue('![Figure](images/figure.png "Original")\n\nTail paragraph.\n');
+  await page.keyboard.press(`${primaryModifier}+Shift+z`);
+  await expect(page.locator("#editor")).toHaveValue(aligned);
   await page.keyboard.press(`${primaryModifier}+Shift+z`);
   await expect(page.locator("#editor")).toHaveValue(/width:50%/);
   await page.keyboard.press(`${primaryModifier}+s`);
@@ -327,7 +334,10 @@ test("image layout changes merge collaboratively without rebuilding the remote L
     const tools = await imageTools(owner);
     await openImageOptions(owner, { custom: true });
     await tools.getByRole("textbox", { name: "Image width", exact: true }).fill("40%");
-    await tools.getByRole("combobox", { name: "Image layout", exact: true }).selectOption("right");
+    await tools.getByRole("button", { name: "Image layout right", exact: true }).click();
+    await expect(tools.getByRole("button", { name: "Image layout right", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(peer.locator(".folio-inline-image")).toHaveAttribute("data-layout", "right");
+    await tools.getByRole("textbox", { name: "Image width", exact: true }).focus();
     await peer.evaluate(() => {
       const source = document.getElementById("editor");
       source.value = source.value.replace("Tail paragraph.", "Tail paragraph. Peer text is kept.");
@@ -335,7 +345,7 @@ test("image layout changes merge collaboratively without rebuilding the remote L
     });
     await expect(owner.locator(".ProseMirror")).toContainText("Peer text is kept.");
     await expect(tools.getByRole("textbox", { name: "Image width", exact: true })).toHaveValue("40%");
-    await expect(tools.getByRole("combobox", { name: "Image layout", exact: true })).toHaveValue("right");
+    await expect(tools.getByRole("button", { name: "Image layout right", exact: true })).toHaveAttribute("aria-pressed", "true");
     await tools.getByRole("button", { name: "Apply", exact: true }).click();
     for (const page of library.pages) {
       await expect(page.locator(".folio-inline-image")).toHaveAttribute("data-layout", "right");

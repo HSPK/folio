@@ -152,15 +152,7 @@ impl Hub {
             if saved.version != current.saved.version || saved.id != current.saved.id {
                 if Arc::strong_count(room) == 1 && current.peers.is_empty() && !current.dirty {
                     current.saved = Arc::new(saved);
-                    current.doc = room::document();
-                    {
-                        use yrs::{Text, Transact};
-                        current.doc.get_or_insert_text("markdown").insert(
-                            &mut current.doc.transact_mut(),
-                            0,
-                            &room::normalize(&current.saved.content),
-                        );
-                    }
+                    current.state = room::RoomState::seed(&current.saved.content);
                     current.id = random_id()?;
                     current.checkpoint()?;
                 } else {

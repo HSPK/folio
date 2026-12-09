@@ -3,6 +3,7 @@ import { createIcon } from "./icons.ts";
 import type { EditorView } from "@milkdown/prose/view";
 import type { EditorSession, ReadyEditorSession, WikiDocument } from "./types/editor.ts";
 import { isReadySession } from "./editor-session.ts";
+import { createCaretMenuPositioner } from "./caret-menu.ts";
 import type { Lifetime } from "../../shared/lifetime.ts";
 export function createWikiMenu(
   active: (state: EditorSession) => boolean,
@@ -23,12 +24,19 @@ export function createWikiMenu(
   let start = 0;
   let signature = "";
   const close = () => {
+    positioning.reset();
     menu.hidden = true;
     owner?.view?.dom.removeAttribute("aria-activedescendant");
     owner?.view?.dom.removeAttribute("aria-controls");
     owner = null;
     signature = "";
   };
+  const positioning = createCaretMenuPositioner(
+    menu,
+    () => (owner ? { view: owner.view, position: Math.min(start, owner.view.state.doc.content.size) } : null),
+    close,
+    lifetime,
+  );
   lifetime.defer(close);
   const select = (index: number) => {
     if (!options.length) return;
@@ -38,7 +46,10 @@ export function createWikiMenu(
       button.toggleAttribute("data-active", index === selected);
     });
     owner?.view?.dom.setAttribute("aria-activedescendant", menu.children[selected].id);
-    menu.children[selected].scrollIntoView({ block: "nearest" });
+    const button = menu.children[selected] as HTMLElement;
+    if (button.offsetTop < menu.scrollTop) menu.scrollTop = button.offsetTop;
+    else if (button.offsetTop + button.offsetHeight > menu.scrollTop + menu.clientHeight)
+      menu.scrollTop = button.offsetTop + button.offsetHeight - menu.clientHeight;
   };
   const insert = (index: number) => {
     const state = owner;
@@ -85,7 +96,9 @@ export function createWikiMenu(
         close();
         return;
       }
-      start = view.state.selection.from - query[0].length;
+      const from = view.state.selection.from - query[0].length;
+      if (owner !== state || start !== from) positioning.reset();
+      start = from;
       owner = state;
       options = candidates;
       const next = JSON.stringify([start, query[1], candidates.map((file) => [file.path, file.title])]);
@@ -120,11 +133,8 @@ export function createWikiMenu(
       }
       menu.hidden = false;
       view.dom.setAttribute("aria-controls", menu.id);
-      const coordinates = view.coordsAtPos(view.state.selection.from);
-      const bounds = menu.getBoundingClientRect();
-      menu.style.left = `${Math.max(12, Math.min(coordinates.left, innerWidth - bounds.width - 12))}px`;
-      menu.style.top = `${coordinates.bottom + bounds.height + 8 > innerHeight ? Math.max(12, coordinates.top - bounds.height - 8) : coordinates.bottom + 8}px`;
       select(selected);
+      positioning.position();
     },
     key(state: EditorSession, event: KeyboardEvent) {
       if (menu.hidden || owner !== state) return false;

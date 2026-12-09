@@ -1,3 +1,4 @@
+import { serializeEditorText } from "@folio/model";
 import { decodedDocument, decodedObject, decodedString } from "../../api/contracts";
 import { authenticationSession } from "../../state/authentication";
 import { activePanelPath } from "../../state/library";
@@ -6,6 +7,7 @@ import { documentSession } from "../../state/document";
 import { element, requiredQuery } from "../../types/elements";
 import { errorContext } from "../../types/errors";
 import { copyPlainText } from "../../../shared/clipboard";
+import { closeMenus } from "../accounts/authentication";
 import { api } from "../core/api";
 import { appState } from "../core/bootstrap";
 import { documentNotice } from "../core/dom";
@@ -19,6 +21,7 @@ import { initializeFileProperties } from "./file-properties";
 import { leaveFilePanel, openFilePanel, pdfFileUrl } from "./panels";
 import { relocateEntryIcons } from "./icons";
 import { openSharing } from "../projects/projects";
+import { projectCanCreateAt } from "../projects/permissions";
 import { publicShareUrl, publicState } from "../sharing/public";
 import { changeWorkspace } from "../workspace/workspace";
 import { workspaceModel } from "../../state/workspace";
@@ -45,6 +48,7 @@ export async function duplicatePanelFile(path: string) {
   let destination = `${stem} copy${extension}`;
   for (let n = 2; nameTaken(destination); n++) destination = `${stem} copy ${n}${extension}`;
   try {
+    if (!projectCanCreateAt(destination)) throw new Error("Cannot create here");
     const result = decodedObject(
       await api("/api/panel-file", {
         method: "POST",
@@ -63,18 +67,53 @@ export async function duplicatePanelFile(path: string) {
   }
 }
 
+function triggerDownload(href: string, filename: string) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  triggerDownload(url, filename);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function downloadCurrentDocument() {
+  const current = documentSession.current;
+  if (!current) return;
+  closeMenus();
+  const content = serializeEditorText(current, appState.editor.value);
+  triggerBlobDownload(
+    new Blob([content], { type: "text/markdown;charset=utf-8" }),
+    current.path.slice(current.path.lastIndexOf("/") + 1),
+  );
+}
+
 async function downloadFile(path: string) {
+  const filename = path.slice(path.lastIndexOf("/") + 1);
   if (/\.pdf$/i.test(path)) {
-    const link = document.createElement("a");
-    link.href = pdfFileUrl(path, true);
-    link.download = path.slice(path.lastIndexOf("/") + 1);
-    link.click();
+    triggerDownload(pdfFileUrl(path, true), filename);
     return;
   }
   let blob: Blob;
   const scope = projectModel.selection;
   if (/\.(md|markdown)$/i.test(path)) {
-    blob = new Blob([await noteSource(path)], { type: "text/markdown" });
+    const id = currentResourceId(path);
+    const content =
+      documentSession.current?.id === id
+        ? serializeEditorText(documentSession.current, appState.editor.value)
+        : (
+            await api(`/api/document?id=${encodeURIComponent(id)}&render=source`, {
+              decode: decodedDocument,
+              signal: authenticationSession.scope.signal,
+            })
+          ).content;
+    blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
   } else {
     const data = await api(`/api/panel-file?${new URLSearchParams({ path, download: "true" })}`, {
       responseType: "blob",
@@ -83,12 +122,7 @@ async function downloadFile(path: string) {
     blob = data;
   }
   if (scope !== projectModel.selection) return;
-  const url = URL.createObjectURL(blob),
-    a = document.createElement("a");
-  a.href = url;
-  a.download = path.slice(path.lastIndexOf("/") + 1);
-  a.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerBlobDownload(blob, filename);
 }
 
 export function initializeFileActions() {
@@ -107,6 +141,7 @@ export function initializeFileActions() {
     const scope = projectModel.selection,
       path = entry.path;
     closeFileContextMenu(false);
+    if (entry.selection && entry.selection !== scope) return;
     try {
       if (button.dataset.noteAction) {
         const id = currentResourceId(path);
@@ -119,10 +154,15 @@ export function initializeFileActions() {
       } else if (button.dataset.fileAction === "copy-path") {
         await copyPlainText(path);
         if (scope === projectModel.selection) documentNotice("Path copied", "success");
-      } else if (button.dataset.fileAction === "share") {
+      } else if (button.dataset.fileAction === "folder-permissions" && entry.kind === "directory") {
+        const project = projectModel.active;
+        if (!project?.owned || authenticationSession.mode !== "users" || publicState.publicView) return;
+        await openSharing(project, { kind: "folder", folder: entry.id, path });
+      } else if (button.dataset.fileAction === "share" && entry.kind === "file") {
         const project = projectModel.active,
           id = await entryResourceId(path);
-        if (project && scope === projectModel.selection) await openSharing(project, path, id);
+        if (project && scope === projectModel.selection)
+          await openSharing(project, { kind: "document", path, document: id });
       } else if (button.dataset.fileAction === "copy-link") {
         if (publicState.publicView) await copyPlainText(publicShareUrl(publicState.publicToken));
         else {

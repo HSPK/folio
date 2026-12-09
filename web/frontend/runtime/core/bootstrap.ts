@@ -40,6 +40,7 @@ class AppState {
   focusAfterLoad = false;
   pendingHeading: string | number | null = null;
   sidebarBeforeFocus = true;
+  sidebarDockAnimation?: Animation;
   wordSource: string | null = null;
   wordCount = 0;
   wordCounter = createWordCounter();
@@ -69,6 +70,8 @@ class AppState {
   contextFile: {
     path: string;
     kind: "file" | "directory";
+    id?: string;
+    selection?: symbol;
   } | null = null;
   movingEntry = false;
   previewTimer: number | null = null;
@@ -117,6 +120,7 @@ export function initializeCoreBootstrap(): void {
   libraryModel.reset();
   onApplicationDispose(() => libraryModel.reset());
   onApplicationDispose(() => {
+    appState.sidebarDockAnimation?.cancel();
     for (const controller of [
       appState.connectionController,
       appState.treeController,
@@ -142,7 +146,7 @@ export function currentEditorAnalysis() {
   return documentSession.analyze(appState.editor.value);
 }
 export function dirty() {
-  return currentEditorAnalysis().changed;
+  return documentSession.isDirty(appState.editor.value);
 }
 function initializeEditors() {
   const textarea = element("editor");

@@ -2,12 +2,17 @@ import { projectModel } from "../../state/projects";
 import { authenticationSession } from "../../state/authentication";
 import { documentSession } from "../../state/document";
 import { decodedJoined } from "../../api/contracts";
-import { createSharedText } from "@folio/editor-runtime";
+import { createSharedText, type SourceChanges } from "@folio/editor-runtime";
 import { shell } from "../../state/shell";
 import type { Collaboration, DocumentPayload, RelativeSelection } from "../../types/domain";
 import { clearTimer, requireValue } from "../../types/elements";
 import { errorContext } from "../../types/errors";
-import { connectionFailure, refreshControls } from "../accounts/authentication";
+import {
+  connectionFailure,
+  refreshControls,
+  renderDocumentStatus,
+  scheduleControlRefresh,
+} from "../accounts/authentication";
 import { connectivity, isConnectionLoss } from "../core/recovery";
 import { api } from "../core/api";
 import { appState, dirty } from "../core/bootstrap";
@@ -138,6 +143,7 @@ export function stopCollaboration(): void {
   if (old) {
     old.closed = true;
     old.shared.destroy();
+    appState.editor.setShared(false);
   }
   appState.inlineEditor.setReadOnly(false);
   collaborationNotice("");
@@ -306,16 +312,23 @@ export async function connectCollaboration(current: Collaboration): Promise<void
     joining.delete(current);
   }
 }
-export function collaborationChanged(): void {
+export function collaborationChanged(changes?: SourceChanges): void {
   const current = collaboration;
   if (!current || current.applying || !current.initialized || !projectWritable()) return;
   try {
-    current.shared.replace(appState.editor.value);
+    const selection = collaborativeSelection(true);
+    current.shared.replace(
+      appState.editor.value,
+      selection && selection.from === selection.to ? selection.to : undefined,
+      changes,
+    );
     if (current.unmerged) {
       current.unmerged = null;
       current.failed = false;
       void connectCollaboration(current);
     }
+    // Local edits can move a peer's relative position without any new presence message.
+    schedulePeerCursors();
     publishCollaborativeCursor();
   } catch (errorCause) {
     const error = errorContext(errorCause);
@@ -390,27 +403,44 @@ function collaborativeSaved(current: Collaboration, payload: DocumentPayload): v
   finishLocalDraft();
   finishCollaborationSave(current, true);
 }
-async function displaySharedText(current: Collaboration, selection: RelativeSelection): Promise<void> {
+async function displaySharedText(
+  current: Collaboration,
+  selection: RelativeSelection,
+  patch?: { before: string; ranges: SourceChanges["ranges"] } | null,
+): Promise<void> {
   const next = current.shared.value;
   if (appState.editor.value !== next) {
     current.applying = true;
+    let locked = false;
     try {
-      appState.editor.value = next;
+      const restored = current.shared.resolve(selection);
+      const patched = patch && appState.editor.applySharedChanges(patch.before, next, patch.ranges, restored);
+      if (!patched) appState.editor.value = next;
       documentSession.edited();
       if (shell.view === "rich" && !appState.inlineEditor.replaceSource(next)) {
+        locked = true;
         refreshControls();
         await appState.inlineEditor.load(next, current.path);
       }
       if (current !== collaboration) return;
-      const restored = current.shared.resolve(selection);
       if (restored) {
-        if (shell.view === "rich") appState.inlineEditor.select(restored.from, restored.to, false, false);
-        else if (shell.view !== "preview") appState.editor.setSelectionRange(restored.from, restored.to);
+        if (shell.view === "rich") {
+          const live = appState.inlineEditor;
+          const mapped = live.getSelection({ model: true });
+          if (mapped?.from !== restored.from || mapped.to !== restored.to)
+            live.select(restored.from, restored.to, false, false);
+        } else if (!patched && shell.view !== "preview") appState.editor.setSelectionRange(restored.from, restored.to);
       }
       schedulePreview();
     } finally {
       current.applying = false;
-      if (current === collaboration) refreshControls();
+      if (current === collaboration) {
+        if (locked) refreshControls();
+        else {
+          renderDocumentStatus(dirty());
+          scheduleControlRefresh();
+        }
+      }
     }
   }
   schedulePeerCursors();
@@ -427,7 +457,10 @@ async function drainCollaboration(current: Collaboration): Promise<void> {
         if (current.initialized && shell.view === "rich") appState.inlineEditor.flushInput();
         const selection = current.initialized ? current.shared.relative(collaborativeSelection()) : null;
         const update = new Uint8Array(data, 4);
-        current.shared.apply(update);
+        const viewport =
+          !snapshot && (shell.view === "editor" || shell.view === "split") && appState.editor.isVirtual();
+        const patch = viewport ? current.shared.applyWithChanges(update) : null;
+        if (!viewport) current.shared.apply(update);
         if (snapshot) {
           const reconnect = current.initialized;
           if (!reconnect && !current.recoveryRecord && current.id === documentSession.id) {
@@ -446,9 +479,14 @@ async function drainCollaboration(current: Collaboration): Promise<void> {
           collaborationNotice(current.failed ? "Shared draft not saved" : "", current.failed);
           renderCollaborators();
         }
-        await displaySharedText(current, selection);
+        await displaySharedText(current, selection, patch);
+        if (current !== collaboration) return;
         publishCollaborativeCursor();
-        if (snapshot) refreshControls();
+        if (snapshot) {
+          refreshControls();
+          appState.editor.setShared(true);
+          if (shell.view === "editor" || shell.view === "split") appState.editor.prepare();
+        }
         finishLocalDraft();
       } else {
         const message = JSON.parse(data);
@@ -468,8 +506,25 @@ async function drainCollaboration(current: Collaboration): Promise<void> {
           }
           collaborativeSaved(current, message.saved);
         } else if (message.type === "presence") {
+          const previous = current.users;
           current.users = message.users;
-          renderCollaborators();
+          if (
+            current.users.length !== previous.length ||
+            current.users.some(
+              (peer, i) =>
+                peer.id !== previous[i].id || peer.name !== previous[i].name || peer.color !== previous[i].color,
+            )
+          )
+            renderCollaborators();
+          else if (
+            current.users.some((peer, i) => {
+              if (peer.id === current.me?.id) return false;
+              const next = peer.cursor?.head,
+                last = previous[i].cursor?.head;
+              return next?.length !== last?.length || !!next?.some((byte, j) => byte !== last?.[j]);
+            })
+          )
+            schedulePeerCursors();
         } else if (message.type === "reset") {
           await persistCurrentDraft().catch((error) =>
             console.error("Could not preserve the draft before a document reset.", error),

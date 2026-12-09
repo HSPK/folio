@@ -13,7 +13,7 @@ import { appState } from "../core/bootstrap";
 import { ApiError, documentNotice } from "../core/dom";
 import { openNewNote, refreshNewNoteHint } from "../navigation/files";
 
-import { projectCanCreate } from "../projects/permissions";
+import { projectCanCreateAt } from "../projects/permissions";
 import { publicShareUrl, publicState } from "../sharing/public";
 import { refreshPreviewLinks } from "./preview";
 import { validatedDocumentPermissions } from "../../api/contracts";
@@ -62,7 +62,8 @@ export function rememberResource(
   kind: ResourceKind = "document",
 ) {
   if (!isRecord(value) || !isResourceId(value.id) || typeof value.path !== "string") return;
-  const resourceKind = value.kind === "file" ? "document" : (value.kind ?? kind);
+  const resourceKind =
+    value.kind === "file" ? (/\.(md|markdown)$/i.test(value.path) ? "document" : "asset") : (value.kind ?? kind);
   if (!publicState.publicView && resourceKind === "document") rememberPageCode("n", value.id, value.code);
   if (resourceKind !== "document" && resourceKind !== "directory" && resourceKind !== "asset") {
     throw new ApiError("Unknown resource kind");
@@ -174,17 +175,12 @@ function linkedNotePath(value: string) {
 export function canCreateLinkedNote(value: string) {
   const path = linkedNotePath(value);
   if (!path) return false;
-  if (
-    publicState.publicView ||
-    !projectCanCreate() ||
-    (authenticationSession.mode === "users" && !projectModel.active?.owned)
-  )
-    return false;
   const key = resourceState.resourceLocation(
     documentSession.current?.project ?? projectModel.active?.id ?? "local",
     path,
   );
   if (resourceState.unavailableResourceLinks.get(key) !== 404 || !/\.md$/i.test(path)) return false;
+  if (!projectCanCreateAt(path)) return false;
   const parts = path.split("/");
   const title = requireValue(parts.pop()).replace(/\.md$/i, "");
   try {
@@ -235,14 +231,18 @@ export function currentResourceId(path: string, kind = "document") {
 }
 export async function entryResourceId(path: string, kind: "file" | "directory" = "file") {
   const type = kind === "directory" ? "directory" : /\.(md|markdown)$/i.test(path) ? "document" : "asset";
-  if (type !== "asset") return currentResourceId(path, type);
+  const project = projectModel.active?.id ?? "local";
+  const known = resourceState.resourceLocations.get(resourceState.resourceLocation(project, path));
+  if (known?.kind === type && type !== "asset") return known.id;
+  const selection = projectModel.selection;
   const resource = await api("/api/resources/resolve", {
     decode: decodedResource,
     method: "POST",
     body: { path, kind: type },
     signal: authenticationSession.scope.signal,
   });
-  rememberResource(resource);
+  if (projectModel.selection !== selection) throw new ApiError("Project changed");
+  rememberResource(resource, project);
   return resource.id;
 }
 

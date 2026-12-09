@@ -1,7 +1,7 @@
 // Generated from frontend/models/workspace.ts; do not edit.
 
 // frontend/models/workspace.ts
-import { isReservedFileName, markdownByteLength, validateNewNotePath } from "./model.mjs?v=19db2a736ebd456e31468e6ee920bf6fe3a81a2f86fa6bb139e35c9e7aa1cb20";
+import { isReservedFileName, markdownByteLength, validateNewNotePath } from "./model.mjs?v=b53ca5fefee9cc9057664d5c083e00f2cf937c849bd416f0eb17560fe89b438a";
 function calendarDate(date = /* @__PURE__ */ new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }

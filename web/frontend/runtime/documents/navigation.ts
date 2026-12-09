@@ -211,6 +211,7 @@ export async function navigateTo(
     targetUrl = makeNoteUrl(targetUrl, documentSession.resourceId, hash);
     commitUrl(targetUrl, mode);
     scrollToHeading(hash);
+    if (appState.compactLayout.matches && mode !== "replace") setSidebar(false, true);
     return true;
   }
   if (appState.creating) {

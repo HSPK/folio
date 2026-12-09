@@ -85,10 +85,11 @@ function sharing(value: unknown) {
   return value;
 }
 
-function sharingRecord(value: unknown) {
-  const entries: [string, ProjectSharing][] = Object.entries(decodedObject(value, "page permissions")).map(
-    ([path, value]) => [path, sharing(value)],
-  );
+function sharingRecord(value: unknown, label: string) {
+  const entries: [string, ProjectSharing][] = Object.entries(decodedObject(value, label)).map(([path, value]) => [
+    path,
+    sharing(value),
+  ]);
   return Object.fromEntries(entries);
 }
 
@@ -210,7 +211,13 @@ export function decodedProject(value: unknown): Project {
     owner: optionalString(project.owner, "project owner"),
     shared: sharing(project.shared),
     access: sharing(project.access),
-    pages: sharingRecord(project.pages),
+    pages: sharingRecord(project.pages, "page permissions"),
+    folders: sharingRecord(project.folders === undefined ? {} : project.folders, "folder permissions"),
+    folderIds: Object.fromEntries(
+      Object.entries(decodedObject(project.folderIds === undefined ? {} : project.folderIds, "folder identities")).map(
+        ([path, id]) => [path, resourceId(id)],
+      ),
+    ),
     imageDirectory: decodedString(project.imageDirectory, "image directory"),
     documentIds:
       project.documentIds === undefined ? undefined : stringRecord(project.documentIds, "document identities"),

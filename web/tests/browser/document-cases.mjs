@@ -149,7 +149,7 @@ test("cached editor analysis refreshes after edits and saved baselines", async (
   await chooseView(page, "editor");
   await page.locator("#editor").fill("# Analysis\n\nThird line");
   await expect(page.locator("#editor-stats")).toHaveText("3 words");
-  await expect(page.locator("#editor-stats")).toHaveAttribute("title", /^3 lines ·/);
+  await expect(page.locator("#editor-stats + small")).toHaveText(/^3 lines ·/);
   await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "dirty");
   await page.keyboard.press("Control+s");
   await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
@@ -157,7 +157,7 @@ test("cached editor analysis refreshes after edits and saved baselines", async (
   await expect(page.locator("#file-nav")).toHaveAttribute("aria-busy", "false");
   await expect(page.locator("#dirty-indicator")).toHaveAttribute("data-state", "saved");
   await expect(page.locator("#editor-stats")).toHaveText("3 words");
-  await expect(page.locator("#editor-stats")).toHaveAttribute("title", /^3 lines ·/);
+  await expect(page.locator("#editor-stats + small")).toHaveText(/^3 lines ·/);
 });
 
 test("Read reuses a current preview and refreshes it after source edits", async ({ page }) => {
@@ -409,7 +409,9 @@ test("metadata titles and folder actions support rename and drag moves", async (
   await expect(page.locator('details.directory[data-path="Guides/Child"] > summary')).toBeVisible();
 
   await page.locator('button[data-path="Guides/intro.md"]').hover();
-  await page.getByRole("button", { name: "Add in Getting started" }).click();
+  await expect(page.locator(".tree-file [data-add-parent]")).toHaveCount(0);
+  await guides.hover();
+  await guides.getByRole("button", { name: "Add in Handbook" }).click();
   await page.getByRole("menuitem", { name: "New note" }).click();
   const fileName = page.getByRole("textbox", { name: "File name" });
   await expect(fileName).toBeFocused();

@@ -17,8 +17,10 @@ pub(super) use documents::document_from_bytes;
 pub(super) use format::validate_content;
 use format::{preserve_format, read_limited};
 pub(super) use identities::Reference;
-use paths::{ignored_directory, validate_directory_path};
-pub(super) use paths::{is_markdown, validate_document_path, validate_relative};
+use paths::ignored_directory;
+pub(super) use paths::{
+    is_markdown, validate_directory_path, validate_document_path, validate_relative,
+};
 #[cfg(test)]
 use tree::TreeLimits;
 pub(super) use tree::{Tree, TreeFile};
@@ -410,6 +412,15 @@ impl Root {
     }
 
     pub(super) fn move_entry(&self, path: &str, destination: &str) -> Result<MovedEntry, ApiError> {
+        self.move_entry_observed(path, destination, |_| {})
+    }
+
+    pub(super) fn move_entry_observed(
+        &self,
+        path: &str,
+        destination: &str,
+        published: impl Fn(bool),
+    ) -> Result<MovedEntry, ApiError> {
         let canonical = self.canonical_destination(destination)?;
         let destination = canonical.as_str();
         let (source, target, kind) = self.prepare_move(path, destination)?;
@@ -417,14 +428,18 @@ impl Root {
             source
                 .parent
                 .move_entry_to(&source.name, &target.parent, &target.name)
-                .map_err(|error| ApiError::io("Could not move the entry", error))
+                .map_err(|error| ApiError::io("Could not move the entry", error))?;
+            published(true);
+            Ok(())
         };
         if let Some(store) = self.resources.get() {
             store.move_resources(path, destination, move_file, || {
                 target
                     .parent
                     .move_entry_to(&target.name, &source.parent, &source.name)
-                    .map_err(|error| ApiError::io("Could not roll back the entry move", error))
+                    .map_err(|error| ApiError::io("Could not roll back the entry move", error))?;
+                published(false);
+                Ok(())
             })?;
         } else {
             move_file()?;
@@ -440,26 +455,8 @@ impl Root {
         } else {
             None
         };
-        let id = if let Some(store) = self.resources.get() {
-            Some(
-                store
-                    .identify(
-                        destination,
-                        if kind == "file" && is_markdown(destination) {
-                            super::state_store::resources::ResourceKind::Document
-                        } else if kind == "file" {
-                            super::state_store::resources::ResourceKind::Asset
-                        } else {
-                            super::state_store::resources::ResourceKind::Directory
-                        },
-                    )?
-                    .id,
-            )
-        } else {
-            None
-        };
         Ok(MovedEntry {
-            id,
+            id: self.moved_resource_id(destination, kind == "directory")?,
             path: destination.to_owned(),
             kind,
             document,

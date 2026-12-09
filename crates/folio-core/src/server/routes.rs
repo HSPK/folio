@@ -46,6 +46,9 @@ pub(super) fn router(state: Arc<AppState>) -> Router {
         .route("/icon.svg", get(vector_icon))
         .route("/app.mjs", get(app_script))
         .route("/input-latency.mjs", get(input_latency_script))
+        .route("/pdf.mjs", get(pdf_script))
+        .route("/pdf.worker.mjs", get(pdf_worker_script))
+        .route("/pdf-cmaps/{name}", get(pdf_cmap))
         .route("/model.mjs", get(model_script))
         .route("/workspace-model.mjs", get(workspace_model))
         .route("/styles.css", get(styles))
@@ -332,8 +335,7 @@ async fn create_document(
         let path = match &body {
             NewDocument::Content { path, .. } | NewDocument::Duplicate { path, .. } => path,
         };
-        state.authorize(None, true)?;
-        state.authorize(Some(path), true)?;
+        state.authorize_creation(path)?;
         let content = match &body {
             NewDocument::Content { content, .. } => std::borrow::Cow::Borrowed(content.as_str()),
             NewDocument::Duplicate { duplicate_of, .. } => {
@@ -367,11 +369,11 @@ async fn create_directory(
 ) -> Result<(StatusCode, Json<CreatedDirectory>), ApiError> {
     let Json(body) = body.map_err(json_error)?;
     blocking(state, work, move |state, _| {
-        state.authorize(None, true)?;
         let _save = state
             .saves
             .lock()
             .map_err(|_| ApiError::internal("The document save lock was poisoned."))?;
+        state.authorize_creation(&body.path)?;
         let path = state.root.create_directory(&body.path)?;
         let resource = state.root.resource_store()?.identify(
             &path,
@@ -396,7 +398,10 @@ async fn entry_details(
     blocking(state, work, move |state, _| {
         let resource = state.root.resource_store()?.resource(&query.id, false)?;
         let path = resource.path;
-        if resource.kind == super::state_store::resources::ResourceKind::Asset {
+        if resource.kind == super::state_store::resources::ResourceKind::Directory {
+            state.authorize_directory(&path, false)?;
+            return Err(ApiError::bad_request("Choose a file to view its details."));
+        } else if resource.kind == super::state_store::resources::ResourceKind::Asset {
             files::panels::access(state, &path, false)?;
         } else {
             files::validate_document_path(&path)?;
@@ -432,10 +437,22 @@ async fn move_entry(
             .lock()
             .map_err(|_| ApiError::internal("The document save lock was poisoned."))?;
         let source = state.root.resource_store()?.resource(&body.id, false)?;
+        let canonical_source = match source.kind {
+            super::state_store::resources::ResourceKind::Directory => {
+                state.root.canonical_directory_path(&source.path)?
+            }
+            _ => state.root.canonical_file_path(&source.path)?,
+        };
+        if source.path != canonical_source {
+            return Err(ApiError::conflict(
+                "The entry changed. Refresh before moving it.",
+            ));
+        }
         let destination = state.root.canonical_destination(&body.destination)?;
-        state.authorize(None, true)?;
         if let Some(access) = &state.access {
             access.movable(&source.path, &destination)?;
+        } else {
+            state.authorize(None, true)?;
         }
         state.collaboration.ensure_inactive(&source.path)?;
         state.collaboration.ensure_inactive(&destination)?;

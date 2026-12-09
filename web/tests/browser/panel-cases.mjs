@@ -94,13 +94,24 @@ test("workspace panels preserve source bytes, reject stale saves, and open PDF a
   expect(Math.abs(pdfBox.y - sidebarBox.y)).toBeLessThan(1);
   expect(Math.abs(pdfBox.height - sidebarBox.height)).toBeLessThan(1);
   await expect(panel.getByRole("button", { name: "Close file panel" })).toHaveCount(0);
-  const link = panel.getByRole("link", { name: "Download PDF" });
-  const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+  await expect(panel.getByRole("link", { name: "Download PDF" })).toHaveCount(0);
+  await panel.locator("#panel-more").click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("menu", { name: "File actions" }).getByRole("menuitem", { name: "Download", exact: true }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe("report.pdf");
   expect(await fs.readFile(await download.path())).toEqual(pdf);
   await page.getByRole("button", { name: "README.md", exact: true }).click();
   await expect(panel).toBeHidden();
   await expect(page.locator("#document-panes")).toBeVisible();
   await expect(page.locator("#document-title")).toHaveText("README");
+  const [noteDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    openMoreAction(page, "download-document"),
+  ]);
+  expect(noteDownload.suggestedFilename()).toBe("README.md");
+  expect(await fs.readFile(await noteDownload.path(), "utf8")).toBe(await fs.readFile(path.join(root, "README.md"), "utf8"));
 });
 
 test("all file types have context actions, editable properties and an independent icon picker", async ({ page }) => {
@@ -249,7 +260,7 @@ test("switching projects from a dirty source file keeps or discards the right dr
     const choose = page.locator(`.project-open[data-project="${target}"]`);
     await choose.click();
     await confirmDialog(page, { accept: false });
-    await page.locator("#projects-close").click();
+    await page.keyboard.press("Escape");
     await expect(page.locator("#workspace-file-panel")).toBeVisible();
     await expect(page.locator("#panel-status")).toHaveText("Unsaved changes");
     await page.locator("#projects-open").click();
@@ -260,5 +271,93 @@ test("switching projects from a dirty source file keeps or discards the right dr
     expect(await fs.readFile(file, "utf8")).toBe("const before = true;\n");
   } finally {
     await library.close();
+  }
+});
+
+test("iOS mobile PDF viewer renders all pages inline without single-page iframe truncation", async ({ browser }) => {
+  const generator = await browser.newContext();
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+  });
+  try {
+    const blank = await generator.newPage();
+    await blank.setContent(
+      `<style>
+        @page { size: 320px 420px; margin: 0; }
+        body { margin: 0; }
+        .p { width: 320px; height: 420px; break-after: page; }
+        .p1 { background: rgb(11, 237, 83); }
+        .p2 { background: rgb(25, 118, 250); }
+        .p3 { background: rgb(250, 130, 20); break-after: auto; }
+      </style>
+      <div class="p p1"></div><div class="p p2"></div><div class="p p3"></div>`,
+    );
+    await fs.writeFile(
+      path.join(root, "multi-page.pdf"),
+      await blank.pdf({ preferCSSPageSize: true, printBackground: true }),
+    );
+    await generator.close();
+
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(msg.text());
+    });
+
+    await openFixture(page, "Mobile-PDF-note.md", "# Mobile PDF\n");
+    await page.locator("#sidebar-toggle").tap();
+    await expect(page.locator("#sidebar")).toBeVisible();
+    await page.getByRole("button", { name: "multi-page.pdf", exact: true }).tap();
+
+    const panel = page.locator("#workspace-file-panel");
+    await expect(panel).toBeVisible();
+    await expect(panel.locator("#panel-body iframe")).toHaveCount(0);
+    const headerBox = await panel.locator(".panel-header").boundingBox();
+    const toggleBox = await page.locator("#sidebar-toggle").boundingBox();
+    const moreBox = await panel.locator("#panel-more").boundingBox();
+    const titleBox = await panel.locator("#panel-title").boundingBox();
+    expect(toggleBox.y).toBeGreaterThanOrEqual(headerBox.y);
+    expect(toggleBox.y + toggleBox.height).toBeLessThanOrEqual(headerBox.y + headerBox.height);
+    expect(titleBox.x).toBeGreaterThanOrEqual(toggleBox.x + toggleBox.width);
+    expect(moreBox.y).toBeGreaterThanOrEqual(headerBox.y);
+    expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(headerBox.y + headerBox.height);
+    expect(moreBox.x + moreBox.width).toBeLessThanOrEqual(headerBox.x + headerBox.width);
+    const slots = panel.locator(".pdf-page-slot");
+    await expect(slots).toHaveCount(3);
+    await expect(panel.locator(".pdf-page-indicator")).toHaveText("1 / 3");
+
+    const sampleCenterRgb = (pageNumber) =>
+      slots.nth(pageNumber - 1).locator("canvas").evaluate((canvas) => {
+        const ctx = canvas.getContext("2d");
+        const [r, g, b] = ctx.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data;
+        return { r, g, b };
+      });
+
+    await expect(slots.nth(0).locator("canvas")).toBeVisible();
+    await expect.poll(async () => (await sampleCenterRgb(1)).g).toBeGreaterThan(200);
+
+    await page.locator("#panel-body").evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect(panel.locator(".pdf-page-indicator")).toHaveText("3 / 3");
+    await expect(slots.nth(2).locator("canvas")).toBeVisible();
+    await expect.poll(async () => {
+      const rgb = await sampleCenterRgb(3);
+      return rgb.r > 200 && rgb.g > 90 && rgb.b < 70;
+    }).toBe(true);
+    await expect(slots.nth(1).locator("canvas")).toBeVisible();
+    await expect.poll(async () => {
+      const rgb = await sampleCenterRgb(2);
+      return rgb.b > 200 && rgb.r < 70;
+    }).toBe(true);
+
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
   }
 });

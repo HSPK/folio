@@ -147,7 +147,6 @@ export function mountTagEditor(
           label.textContent = tag;
           if (onTag && label instanceof HTMLButtonElement) {
             label.type = "button";
-            label.title = `Find notes tagged ${tag}`;
             label.addEventListener("click", () => onTag(tag));
           }
           const remove = createButton({ label: `Remove tag ${tag}`, icon: "x" });

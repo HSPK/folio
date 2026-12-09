@@ -8,6 +8,7 @@ import {
   formatByteCount,
   isResourceId,
   noteName,
+  parentDirectory,
   validateNewDirectoryPath,
   validateNewNotePath,
 } from "@folio/model";
@@ -31,10 +32,17 @@ import {
   useDocument,
 } from "../documents/navigation";
 import { invalidatePreview, schedulePreview } from "../documents/preview";
-import { currentResourceId, entryResourceId } from "../documents/resources";
+import { entryResourceId } from "../documents/resources";
 import { saveBeforeLeaving, scheduleAutoSave } from "../documents/saving";
 import { listen } from "../lifecycle";
-import { projectCanCreate, projectCanMove, projectOwns, projectWritable } from "../projects/permissions";
+import {
+  projectCanCreate,
+  projectCanCreateAt,
+  projectCanMove,
+  projectCanRename,
+  projectOwns,
+  projectWritable,
+} from "../projects/permissions";
 import { loadUserWorkspace } from "../workspace/workspace";
 import { initializeEntryIcons, relocateEntryIcons } from "./icons";
 import { initializeFileActions } from "./file-actions";
@@ -44,6 +52,8 @@ import { leaveFilePanel, openFilePanel } from "./panels";
 import { publicState } from "../sharing/public";
 import { workspaceModel } from "../../state/workspace";
 import { refreshFiles, renderFiles } from "./library";
+import { planInsertion, relocateTreeOrder, type Placement } from "./order";
+import { orderId } from "../../models/tree-order";
 import { createTemplateFile, nameTaken, waitForConnection } from "./creation";
 let suggestedNoteTitle: string;
 let fileMenuReturnFocus: HTMLElement | null;
@@ -75,16 +85,16 @@ export function refreshNewNoteHint(): void {
   }
 }
 export async function openNewNote(parentPath: string | null = null) {
-  if (!projectCanCreate()) return;
   if (!libraryCatalog.loaded) return;
-  cancelDocumentLoad();
-  appState.newNoteOrigin = { id: documentSession.id, revision: documentSession.revision, root: appState.currentRoot };
   const parent =
     typeof parentPath === "string"
       ? parentPath
-      : documentSession.current && !rootChanged() && documentSession.current.path.includes("/")
-        ? documentSession.current.path.slice(0, documentSession.current.path.lastIndexOf("/"))
+      : documentSession.current && !rootChanged() && projectCanCreate(parentDirectory(documentSession.current.path))
+        ? parentDirectory(documentSession.current.path)
         : "";
+  if (!projectCanCreate(parent)) return;
+  cancelDocumentLoad();
+  appState.newNoteOrigin = { id: documentSession.id, revision: documentSession.revision, root: appState.currentRoot };
   appState.newItemParent = parent;
   element("new-note-template").value = "blank";
   suggestedNoteTitle = templateTitle("blank");
@@ -112,7 +122,7 @@ export async function createNote(event: SubmitEvent): Promise<void> {
     element("new-note-title").focus();
     return;
   }
-  if (!projectCanCreate() || requireValue(appState.newNoteOrigin).root !== appState.currentRoot) {
+  if (!projectCanCreateAt(path) || requireValue(appState.newNoteOrigin).root !== appState.currentRoot) {
     notice(element("new-note-error"), "Connection changed, reopen New note", "error");
     return;
   }
@@ -156,19 +166,22 @@ export function openFileContextMenu(
   event.preventDefault();
   closeMenus();
   closeFileContextMenu(false);
-  appState.contextFile = add ? null : { path, kind };
+  if (add && !projectCanCreate(path)) return;
+  const row = event.target.closest<HTMLElement>("[data-entry-path]");
+  appState.contextFile =
+    row || !add ? { path, kind, id: row?.dataset.resourceId, selection: projectModel.selection } : null;
   addParent = add ? path : null;
-  fileMenuReturnFocus = trigger ?? add ?? event.target.closest<HTMLElement>("[data-entry-path]");
+  fileMenuReturnFocus = trigger ?? add ?? row;
   (trigger ?? add)?.setAttribute("aria-expanded", "true");
   element("tree-new-note").hidden = !add;
   element("tree-new-folder").hidden = !add;
   element("file-rename").hidden = Boolean(add) || publicState.publicView;
   const locked = !add && renameBlocked(path, kind);
-  element("file-rename").disabled = !projectCanCreate() || !projectWritable(path) || appState.movingEntry || locked;
+  element("file-rename").disabled = !projectCanRename(path, kind) || appState.movingEntry || locked;
   element("file-rename-hint").hidden = !locked;
   if (locked) element("file-rename").setAttribute("aria-describedby", "file-rename-hint");
   else element("file-rename").removeAttribute("aria-describedby");
-  element("file-duplicate").hidden = Boolean(add) || kind !== "file" || !projectCanCreate();
+  element("file-duplicate").hidden = Boolean(add) || kind !== "file" || !projectCanCreate(parentDirectory(path));
   element("file-details").hidden = Boolean(add) || kind !== "file" || publicState.publicView;
   element("file-recycle").hidden = Boolean(add) || !projectOwns();
   const note = kind === "file" && /\.(md|markdown)$/i.test(path);
@@ -183,10 +196,12 @@ export function openFileContextMenu(
   for (const action of element("file-context-menu").querySelectorAll<HTMLButtonElement>("[data-file-action]")) {
     const type = action.dataset.fileAction;
     action.hidden =
-      Boolean(add) ||
-      (kind === "directory" && type !== "copy-path") ||
+      (Boolean(add) && !(row && type === "folder-permissions")) ||
+      (kind === "directory" && type !== "copy-path" && type !== "folder-permissions") ||
+      (type === "folder-permissions" && kind !== "directory") ||
       (publicState.publicView && !["download", "copy-link", "reload"].includes(type ?? "")) ||
-      (type === "share" && (!projectOwns() || authenticationSession.mode !== "users")) ||
+      ((type === "share" || type === "folder-permissions") &&
+        (!projectOwns() || authenticationSession.mode !== "users")) ||
       (type === "tags" && note) ||
       (type === "favorite" && authenticationSession.mode !== "users") ||
       (type === "tags" && !projectWritable(path));
@@ -251,7 +266,7 @@ function renameBlocked(path: string, kind: "file" | "directory") {
 }
 export async function startTreeRename(selected = appState.contextFile): Promise<void> {
   closeFileContextMenu(false);
-  if (!selected || !projectCanCreate() || !projectWritable(selected.path) || appState.movingEntry) return;
+  if (!selected || !projectCanRename(selected.path, selected.kind) || appState.movingEntry) return;
   if (renameBlocked(selected.path, selected.kind)) {
     documentNotice("End collaborative editing before renaming.", "warning");
     return;
@@ -268,14 +283,13 @@ export async function startTreeRename(selected = appState.contextFile): Promise<
   try {
     const id = target.dataset.resourceId ?? (await entryResourceId(selected.path, selected.kind));
     if (scope !== projectModel.selection || !target.isConnected) return;
-    target.dataset.resourceId = id;
+    const parts = selected.path.split("/");
+    while (parts.pop() && parts.length) libraryModel.setCollapsed(parts.join("/"), false);
+    libraryModel.rename({ ...selected, id });
   } catch (cause) {
     documentNotice(`Rename failed: ${errorContext(cause).message}`, "error");
     return;
   }
-  const parts = selected.path.split("/");
-  while (parts.pop() && parts.length) libraryModel.setCollapsed(parts.join("/"), false);
-  libraryModel.rename({ ...selected, id: target.dataset.resourceId });
 }
 export function finishTreeRename(input: HTMLInputElement, focus: boolean, cancel = false): void {
   const entry = libraryView.rename;
@@ -312,8 +326,11 @@ export function finishTreeRename(input: HTMLInputElement, focus: boolean, cancel
   }
   const id = entry.id;
   input.readOnly = true;
-  void moveLibraryEntry(entry, destination, updateLinks, (message) => {
-    if (libraryView.rename?.id === id) libraryModel.renameError(message);
+  void moveLibraryEntry(entry, destination, {
+    updateLinks,
+    onError: (message) => {
+      if (libraryView.rename?.id === id) libraryModel.renameError(message);
+    },
   }).then((moved) => {
     input.readOnly = false;
     if (libraryView.rename?.id !== id || !moved) return;
@@ -329,8 +346,11 @@ export async function moveLibraryEntry(
     id?: string;
   },
   destination: string,
-  updateLinks = true,
-  onError?: (message: string) => void,
+  {
+    updateLinks = true,
+    onError,
+    placement,
+  }: { updateLinks?: boolean; onError?: (message: string) => void; placement?: Placement } = {},
 ) {
   if (appState.movingEntry || entry.path === destination || !projectCanMove(entry.path, entry.kind, destination))
     return false;
@@ -347,20 +367,33 @@ export async function moveLibraryEntry(
   const session = documentSession.id;
   const revision = documentSession.revision;
   const activeResource = documentSession.current?.id;
+  const order = placement && planInsertion(placement, orderId({ id: entry.id, path: destination }));
+  const expand = placement?.parent && !libraryCatalog.expandedFolders.has(placement.parent) ? placement.parent : null;
+  let confirmed = false;
+  let closedPanel = false;
   appState.movingEntry = true;
-  libraryModel.moving(entry.path, destination);
-  refreshControls();
   try {
-    if (affectsPanel && !(await leaveFilePanel())) return false;
+    libraryModel.moving({ path: entry.path, destination, id: entry.id, preview: Boolean(placement), order });
+    if (placement) {
+      if (expand) libraryModel.setCollapsed(expand, false);
+      renderFiles();
+    }
+    refreshControls();
+    if (affectsPanel) {
+      if (!(await leaveFilePanel(owner.signal))) return false;
+      closedPanel = true;
+    }
     if (documentSession.saving) await documentSession.saving.completion;
     await waitForConnection(owner.signal);
+    if (!currentScope() || !projectCanMove(entry.path, entry.kind, destination)) return false;
+    const id = entry.id ?? (await entryResourceId(entry.path, entry.kind));
     if (!currentScope() || !projectCanMove(entry.path, entry.kind, destination)) return false;
     const result = await api("/api/entry", {
       decode: decodedMove,
       method: "PATCH",
       signal: owner.signal,
       body: {
-        id: entry.id ?? currentResourceId(entry.path, entry.kind === "directory" ? "directory" : "document"),
+        id,
         destination,
         updateLinks,
       },
@@ -370,6 +403,10 @@ export async function moveLibraryEntry(
     }
     if (!currentScope()) return true;
     destination = result.path;
+    confirmed = true;
+    libraryModel.confirmMove(entry.path, destination, id);
+    relocateTreeOrder(entry, destination, order);
+    libraryModel.finishMove(entry.path);
     relocateEntryIcons(entry.path, destination);
     if (authenticationSession.mode === "users") void loadUserWorkspace();
     if (affectsActive && session === documentSession.id && activeResource === documentSession.current?.id) {
@@ -386,8 +423,8 @@ export async function moveLibraryEntry(
         useDocument(expectDocument(result.document), appState.currentRoot, new URL(appState.committedUrl), "replace");
       }
     }
-    await refreshFiles();
-    if (affectsPanel && currentScope()) await openFilePanel(`${destination}${panelPath.slice(entry.path.length)}`);
+    renderFiles();
+    void refreshFiles();
     documentNotice(result.warning ?? "", result.warning ? "warning" : "");
     return true;
   } catch (errorCause) {
@@ -401,7 +438,20 @@ export async function moveLibraryEntry(
     return false;
   } finally {
     appState.movingEntry = false;
-    libraryModel.finishMove(entry.path);
+    if (currentScope()) {
+      libraryModel.finishMove(entry.path);
+      if (!confirmed && placement) {
+        if (expand) libraryModel.setCollapsed(expand, true);
+        renderFiles();
+      }
+      if (closedPanel && panelPath && !activePanelPath() && session === documentSession.id) {
+        void openFilePanel(
+          confirmed ? `${destination}${panelPath.slice(entry.path.length)}` : panelPath,
+          undefined,
+          true,
+        );
+      }
+    }
     refreshControls();
     if (dirty()) scheduleAutoSave();
   }

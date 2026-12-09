@@ -260,8 +260,10 @@ for (const extension of ["xlsx", "pdf"]) test(`file sharing honors passwords, id
       view: extension === "pdf" ? "pdf" : "table", share: token })}`, library.url).href;
     const read = filename => guest.request.get(endpoint(filename), { headers: extension === "pdf" ? { Range: "bytes=0-4" } : {} });
     const preview = async () => {
-      if (extension === "pdf") await expect(page.getByRole("link", { name: "Download PDF" })).toBeVisible();
-      else await expect(page.getByRole("cell", { name: "Region 1" })).toBeVisible();
+      if (extension === "pdf") {
+        await expect(page.locator("#panel-body :is(iframe, .pdf-viewer)")).toBeVisible();
+        await expect(page.locator("#panel-tools a")).toHaveCount(0);
+      } else await expect(page.getByRole("cell", { name: "Region 1" })).toBeVisible();
     };
     expect((await read(name)).status()).toBe(401);
     await page.goto(url);

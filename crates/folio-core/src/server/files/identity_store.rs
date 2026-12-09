@@ -3,6 +3,24 @@ use crate::server::state_store::{ProjectStore, resources::ResourceKind};
 use std::fs;
 
 impl Root {
+    pub(super) fn moved_resource_id(
+        &self,
+        path: &str,
+        directory: bool,
+    ) -> Result<Option<String>, ApiError> {
+        let kind = if directory {
+            ResourceKind::Directory
+        } else if super::is_markdown(path) {
+            ResourceKind::Document
+        } else {
+            ResourceKind::Asset
+        };
+        self.resources
+            .get()
+            .map(|store| store.identify(path, kind).map(|r| r.id))
+            .transpose()
+    }
+
     pub(in crate::server) fn create_directory(&self, path: &str) -> Result<String, ApiError> {
         super::validate_directory_path(path)?;
         let resolved = self.resolve(path)?;
@@ -74,6 +92,20 @@ impl Root {
         let resolved = self.resolve(path)?;
         // Pin the validated parents and file while resolving filesystem spelling.
         let _file = resolved.parent.open_regular(&resolved.name)?;
+        self.canonical_existing_path(path)
+    }
+
+    pub(in crate::server) fn canonical_directory_path(
+        &self,
+        path: &str,
+    ) -> Result<String, ApiError> {
+        super::validate_directory_path(path)?;
+        let resolved = self.resolve(path)?;
+        let _dir = resolved.parent.open_child(&resolved.name, true)?;
+        self.canonical_existing_path(path)
+    }
+
+    fn canonical_existing_path(&self, path: &str) -> Result<String, ApiError> {
         let canonical = fs::canonicalize(self.path.join(path))
             .map_err(|error| ApiError::io("Could not resolve the document name", error))?;
         let relative = canonical

@@ -8,15 +8,9 @@ type IconButtonProps = Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "childr
 };
 
 export function IconButton(props: IconButtonProps) {
-  const [local, attributes] = splitProps(props, ["label", "icon", "title", "class"]);
+  const [local, attributes] = splitProps(props, ["label", "icon", "class"]);
   return (
-    <button
-      {...attributes}
-      class={local.class ?? "icon-button"}
-      type="button"
-      title={local.title ?? local.label}
-      aria-label={local.label}
-    >
+    <button {...attributes} class={local.class ?? "icon-button"} type="button" aria-label={local.label}>
       <svg data-icon={local.icon} aria-hidden="true"></svg>
     </button>
   );
@@ -26,7 +20,7 @@ export function DialogHeading(props: { id: string; title: string }) {
   return (
     <header class="workspace-heading">
       <h2 id={`${props.id}-title`}>{props.title}</h2>
-      <IconButton id={`${props.id}-close`} title="Close" label={`Close ${props.title.toLowerCase()}`} icon="x" />
+      <IconButton id={`${props.id}-close`} label={`Close ${props.title.toLowerCase()}`} icon="x" />
     </header>
   );
 }
@@ -97,10 +91,11 @@ export function AppMenu(props: JSX.IntrinsicElements["div"]) {
                   },
                 }),
               ],
-            }).then(({ x, y }) => {
+            }).then(({ x, y, placement }) => {
               if (signal.aborted || current !== generation) return;
               panel.style.left = `${x}px`;
               panel.style.top = `${y}px`;
+              panel.dataset.side = placement.split("-")[0];
             });
           });
           menuItems(panel)[0]?.focus({ preventScroll: true });
@@ -110,6 +105,18 @@ export function AppMenu(props: JSX.IntrinsicElements["div"]) {
       { signal },
     );
     panel.addEventListener("keydown", (event) => navigateMenu(event, panel), { signal });
+    menu.addEventListener(
+      "mousedown",
+      (event) => {
+        if (
+          event.detail > 1 &&
+          !(event.target instanceof HTMLElement && event.target.closest("input, textarea, select"))
+        ) {
+          event.preventDefault();
+        }
+      },
+      { signal },
+    );
     onCleanup(() => {
       controller.abort();
       stop?.();

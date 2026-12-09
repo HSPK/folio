@@ -25,7 +25,6 @@ function sizeHandle(axis: "width" | "height", label: string, initial: number, ap
   handle.setAttribute("aria-valuemin", String(min));
   handle.setAttribute("aria-valuemax", String(max));
   handle.setAttribute("aria-valuenow", String(initial));
-  handle.title = label;
   handle.tabIndex = 0;
   let value = initial;
   const set = (next: number) => {
@@ -132,7 +131,6 @@ export async function openWorkbook(
       sheets.replaceChildren(
         ...names.map((name, i) => {
           const tab = button(name, () => switchSheet(i));
-          tab.title = name;
           tab.setAttribute("role", "tab");
           tab.tabIndex = i === sheet ? 0 : -1;
           tab.setAttribute("aria-selected", String(i === sheet));
@@ -303,7 +301,6 @@ export async function openWorkbook(
           void columnValues(c, view, sheet).catch(() => {});
         };
         sort.dataset.sortColumn = String(c);
-        sort.title = `Filter and sort ${name}`;
         sort.setAttribute("aria-label", name);
         sort.setAttribute("aria-haspopup", "dialog");
         sort.setAttribute("aria-expanded", "false");
@@ -384,7 +381,6 @@ export async function openWorkbook(
           },
         });
         b.setAttribute("aria-label", label);
-        b.title = label;
         b.disabled = disabled;
         paging.append(b);
       }

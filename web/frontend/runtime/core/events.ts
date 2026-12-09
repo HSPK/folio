@@ -7,7 +7,7 @@ import { saveFilePanel } from "../navigation/panels";
 import { shell, viewLabels } from "../../state/shell";
 import { installInputDiagnostics } from "../../diagnostics/install";
 import { element, clearTimer, datasetValue, entryKind } from "../../types/elements";
-import { isRecord } from "../../types/guards";
+import { isRecord, isSourceChanges } from "../../types/guards";
 import {
   bootstrapAuthentication,
   closeMenus,
@@ -96,16 +96,15 @@ export function initializeCoreEvents(): void {
     documentSession.edited();
     if (cancelDocumentLoad()) documentNotice("Open canceled");
     renderDocumentStatus(true);
-    collaborationChanged();
+    const detail = event instanceof CustomEvent && isRecord(event.detail) ? event.detail.changes : undefined;
+    if (detail != null && !isSourceChanges(detail)) throw new Error("Invalid Source transaction.");
+    collaborationChanged(detail ?? undefined);
     queueDraftPersistence(true);
     scheduleAutoSave();
     // Re-reading a long note for its outline, word count and size takes real time, so those wait for a
     // pause that grows with the note instead of running between keystrokes.
     const patience = Math.min(1500, appState.editor.value.length / 4096);
-    scheduleOutlineRefresh(
-      event instanceof CustomEvent && isRecord(event.detail) ? event.detail.changes : undefined,
-      settingsState.webPreferences.outlineDelayMs + patience,
-    );
+    scheduleOutlineRefresh(detail, settingsState.webPreferences.outlineDelayMs + patience);
     scheduleControlRefresh(180 + patience);
     schedulePreview();
   });

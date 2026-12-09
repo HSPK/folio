@@ -57,7 +57,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const GRACEFUL_TIMEOUT: Duration = Duration::from_millis(250);
 const RUNTIME_TIMEOUT: Duration = Duration::from_millis(350);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-__STYLE_NONCE__'; style-src-attr 'unsafe-inline'; \
+const CSP: &str = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'nonce-__STYLE_NONCE__'; style-src-attr 'unsafe-inline'; \
     img-src 'self' data:; frame-src 'self' blob:; connect-src 'self'; font-src 'self' data:; \
     object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const ASSET_CSP: &str = "default-src 'none'; script-src 'none'; object-src 'none'; \

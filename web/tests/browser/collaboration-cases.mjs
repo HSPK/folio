@@ -36,17 +36,17 @@ export async function collaborativeLibrary(browser, { content, source = false, r
       data: { username: "alice", password: "alice test password long enough" },
     });
     expect(setup.ok(), await setup.text()).toBe(true);
-    const invitation = await alice.request.post(new URL("/api/admin/accounts", url).href, {
-      data: { action: "invite", hours: 24 },
-    });
-    expect(invitation.ok(), await invitation.text()).toBe(true);
-    const code = (await invitation.json()).code;
-    const bob = await browser.newContext();
-    contexts.push(bob);
-    const login = await bob.request.post(new URL("/api/auth/register", url).href, {
-      data: { username: "bob", password: "bob test password long enough", invitation: code },
-    });
-    expect(login.ok(), await login.text()).toBe(true);
+    for (let i = 1; i < Math.max(2, participants); i++) {
+      const username = i === 1 ? "bob" : `writer${i + 1}`;
+      const invitation = await alice.request.post(new URL("/api/admin/accounts", url).href, { data: { action: "invite", hours: 24 } });
+      expect(invitation.ok(), await invitation.text()).toBe(true);
+      const member = await browser.newContext();
+      contexts.push(member);
+      const login = await member.request.post(new URL("/api/auth/register", url).href, {
+        data: { username, password: `${username} test password long enough`, invitation: (await invitation.json()).code },
+      });
+      expect(login.ok(), await login.text()).toBe(true);
+    }
     const shared = await alice.request.post(new URL("/api/projects", url).href, {
       data: { action: "share", id: "default", shared: sharing },
     });
@@ -301,6 +301,80 @@ test("two authenticated editors merge simultaneous Source edits, preserve local 
     for (const page of library.pages) await expect(page.locator("#editor")).toHaveValue(/Alpha\n\nBeta bob/);
     await alice.keyboard.press("Control+Shift+z");
     for (const page of library.pages) await expect(page.locator("#editor")).toHaveValue(/Alpha alice[\s\S]*Beta bob/);
+  } finally { await library.close(); }
+});
+
+for (const mode of ["Source", "Live"]) test(`${mode} keeps each writer's insertion point inside repeated Unicode text`, async ({ browser }) => {
+  const library = await collaborativeLibrary(browser, { content: "# Shared\n\n😀中中中中 tail\n", source: mode === "Source" });
+  try {
+    const [alice, bob] = library.pages;
+    const place = async (page, offset) => {
+      if (mode === "Source") return sourceCaret(page, "😀中中中中".slice(0, offset));
+      const body = page.locator(".ProseMirror p");
+      await body.click();
+      await body.evaluate((p, at) => getSelection().collapse(p.firstChild, at), offset);
+    };
+    const offset = page => mode === "Source"
+      ? page.locator("#editor").evaluate(el => el.selectionStart - el.value.indexOf("😀"))
+      : page.evaluate(() => getSelection().focusOffset);
+    const text = page => mode === "Source" ? page.locator("#editor").inputValue() : page.locator(".ProseMirror").innerText();
+    await place(bob, 4);
+    await place(alice, 2);
+    await alice.keyboard.insertText("中");
+    await expect.poll(() => text(bob)).toContain("😀中中中中中 tail");
+    expect(await offset(bob)).toBe(5);
+    await place(alice, 5);
+    await alice.keyboard.insertText("A");
+    await expect.poll(() => text(bob)).toContain("😀中中中A中中 tail");
+    expect(await offset(bob)).toBe(5);
+    await bob.keyboard.insertText("B");
+    for (const page of library.pages) await expect.poll(() => text(page)).toContain("😀中中中BA中中 tail");
+    if (mode === "Live") {
+      await bob.keyboard.press("End");
+      await bob.keyboard.press("Enter");
+      await expect(bob.locator(".ProseMirror p").last()).toHaveText("");
+      await alice.locator(".ProseMirror h1").click();
+      await alice.keyboard.press("End");
+      await alice.keyboard.insertText("!");
+      await expect(bob.locator(".ProseMirror h1")).toHaveText("Shared!");
+      await bob.keyboard.insertText("New paragraph");
+      await expect(alice.locator(".ProseMirror p").last()).toHaveText("New paragraph");
+    }
+  } finally { await library.close(); }
+});
+
+test("peer caret overlays follow the actual Source click and formatted glyph", async ({ browser }) => {
+  const content = "# Shared\n\n" + Array.from({length: 8}, (_, i) =>
+    `Line ${i}: **😀中文** ${"abcdefgh ".repeat(18)}`).join("\n\n") + "\n";
+  const library = await collaborativeLibrary(browser, { content, source: true });
+  try {
+    const [alice, bob] = library.pages;
+    for (const page of library.pages) await chooseView(page, "editor");
+    const click = await alice.locator("#editor").evaluate(el => {
+      const style = getComputedStyle(el), r = el.getBoundingClientRect();
+      const line = parseFloat(style.lineHeight);
+      return { x: r.x + parseFloat(style.paddingLeft) + 52, y: r.y + parseFloat(style.paddingTop) + 3.5 * line };
+    });
+    await alice.mouse.click(click.x, click.y);
+    await expect.poll(async () => {
+      const r = await bob.locator(".collaboration-caret").boundingBox();
+      return !!r && Math.abs(r.x - click.x) < 7 && click.y >= r.y && click.y <= r.y + r.height;
+    }).toBe(true);
+    await chooseView(bob, "rich");
+    await sourceCaret(alice, "Line 5: **😀中");
+    const glyph = bob.locator(".ProseMirror p strong").nth(5);
+    await glyph.scrollIntoViewIfNeeded();
+    await expect.poll(async () => {
+      const r = await glyph.evaluate(el => {
+        const range = document.createRange();
+        range.setStart(el.firstChild, "😀中".length);
+        range.collapse(true);
+        const {x, y} = range.getBoundingClientRect();
+        return {x, y};
+      });
+      const caret = await bob.locator(".collaboration-caret").boundingBox();
+      return !!caret && Math.abs(caret.x - r.x) <= 2 && Math.abs(caret.y - r.y) <= 2;
+    }).toBe(true);
   } finally { await library.close(); }
 });
 

@@ -101,7 +101,7 @@ test("late settings patches update their original project without replacing a su
     const next = await projects(page, library.url, { action: "create", name: "Selected later", kind: "new" });
     await page.locator("#projects-open").click();
     await expect(page.locator(`.project-open[data-project="${next.id}"]`)).toBeVisible();
-    await page.locator("#projects-close").click();
+    await page.keyboard.press("Escape");
     await openSettingsDialog(page, { section: "library" });
     let started;
     const requested = new Promise(resolve => { started = resolve; });

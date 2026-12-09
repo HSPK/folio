@@ -8,7 +8,7 @@ import { notice, setText } from "../core/dom";
 import { confirmAction, hasDialogConfirmation, settleDialogConfirmation, showDialog } from "../dialogs/dialogs";
 import { listen, onApplicationDispose } from "../lifecycle";
 interface ProjectDialogActions {
-  openSharing: (project: Project, path?: string | null, resource?: string | null) => Promise<void>;
+  openSharing: (project: Project) => Promise<void>;
   switchProject: (id: string | null) => Promise<boolean>;
 }
 let actions: ProjectDialogActions | null = null;
@@ -18,7 +18,7 @@ class ProjectDialogState {
   projectViews!: HTMLElement[];
   projectView!: string;
   projectParent!: Project | null;
-  projectSessionOrigin!: string;
+  projectSessionOrigin!: "resource" | "browse";
   projectFormSnapshot!: string | null;
   sharingSaving!: boolean;
   projectAnchor!: { left: number; right: number; top: number; bottom: number; alignRight: boolean } | null;
@@ -130,12 +130,17 @@ export function projectManagerOpen() {
 
 export function openProjectManager(): void {
   if (projectManagerOpen()) return;
-  const alignRight = projectDialogState.projectView === "sharing" && Boolean(projectState.sharingTarget?.path);
+  const target = projectDialogState.projectView === "sharing" ? projectState.sharingTarget : null;
+  const alignRight = target?.kind === "document";
+  const folder =
+    target?.kind === "folder"
+      ? element("file-list").querySelector<HTMLElement>(`summary[data-directory-path="${CSS.escape(target.path)}"]`)
+      : null;
   const trigger = alignRight
     ? document.querySelector<HTMLElement>(
         ".document-area[data-file-open] #panel-more, .document-area:not([data-file-open]) #more-menu > button",
       )
-    : element("projects-open");
+    : (folder ?? element("projects-open").closest<HTMLElement>(".sidebar-footer") ?? element("projects-open"));
   const bounds = requireValue(trigger).getBoundingClientRect();
   projectDialogState.projectAnchor = bounds.width
     ? {
@@ -165,7 +170,12 @@ export function projectFormState() {
   return form
     ? JSON.stringify(
         [...form.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")]
-          .filter((control) => !(control instanceof HTMLInputElement) || !control.readOnly)
+          .filter(
+            (control) =>
+              !control.closest("[hidden]") &&
+              !control.disabled &&
+              !(control instanceof HTMLInputElement && control.readOnly),
+          )
           .map((control) => [control.id, control.type === "checkbox" ? control.checked : control.value]),
       )
     : null;
@@ -202,9 +212,7 @@ export function setProjectView(view: string): void {
       ? "Projects"
       : view === "create"
         ? "New project"
-        : projectState.sharingTarget?.path
-          ? "Document permissions"
-          : "Project settings",
+        : (element("sharing-title").textContent ?? "Project settings"),
   );
   notice(element("project-error"), "");
   refreshProjectBusy();
@@ -213,6 +221,7 @@ export function setProjectView(view: string): void {
 
 export function showProjectBrowse(): void {
   clearSharingCredentials();
+  projectState.sharingTarget = null;
   projectDialogState.projectFormSnapshot = null;
   projectDialogState.projectParent = null;
   projectDialogState.projectSessionOrigin = "browse";
@@ -305,6 +314,7 @@ export function renderProjects(): void {
     open.setAttribute("aria-current", String(project.id === projectModel.active?.id));
     const symbol = document.createElement("span");
     symbol.className = "project-symbol";
+    symbol.setAttribute("aria-hidden", "true");
     symbol.append(createIcon("folder"));
     const text = document.createElement("span");
     text.className = "project-label";
@@ -315,7 +325,9 @@ export function renderProjects(): void {
       access === "private"
         ? project.owned
           ? "Private"
-          : "Shared pages"
+          : Object.keys(project.folders).length
+            ? "Shared items"
+            : "Shared pages"
         : project.owned
           ? access === "edit"
             ? "Shared · edit"
@@ -330,8 +342,11 @@ export function renderProjects(): void {
       ? accessLabel
       : `${accessLabel} · ${project.owner ? `by ${project.owner}` : "shared with you"}`;
     text.append(name, detail);
-    open.append(symbol, text);
-    open.title = `${project.name} · ${detail.textContent}`;
+    const check = document.createElement("span");
+    check.className = "project-check";
+    check.setAttribute("aria-hidden", "true");
+    check.append(createIcon("check"));
+    open.append(symbol, text, check);
     open.addEventListener(
       "click",
       () => void requireValue(actions, "Project dialog actions").switchProject(project.id),

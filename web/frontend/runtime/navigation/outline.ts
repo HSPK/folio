@@ -4,7 +4,6 @@ import { shell } from "../../state/shell";
 import type { SourceChanges } from "@folio/editor-runtime";
 import type { Heading } from "../../types/domain";
 import { element, clearTimer, htmlChildren } from "../../types/elements";
-import { isRecord } from "../../types/guards";
 import { setSidebar } from "../accounts/authentication";
 import { appState } from "../core/bootstrap";
 import { listen, onApplicationDispose } from "../lifecycle";
@@ -17,20 +16,6 @@ let outlineCloseTimer: number | null;
 let outlineScrollFrame: number | null;
 let outlineHeadingCache: { root: HTMLElement; revision: number; headings: HTMLElement[]; index: number } | null;
 let outlineOpenOnLoad: boolean;
-
-function isSourceChanges(value: unknown): value is SourceChanges {
-  return (
-    isRecord(value) &&
-    typeof value.beforeLength === "number" &&
-    typeof value.afterLength === "number" &&
-    Array.isArray(value.ranges) &&
-    value.ranges.every(
-      (range: unknown) =>
-        isRecord(range) &&
-        ["fromA", "toA", "fromB", "toB"].every((key) => typeof range[key] === "number" && Number.isFinite(range[key])),
-    )
-  );
-}
 
 export function initializeNavigationOutline(): void {
   outlineDocument = null;
@@ -47,15 +32,21 @@ export function initializeNavigationOutline(): void {
   outlineOpenOnLoad = false;
   element("outline-panel").hidden = false;
   listen(element("outline-tab"), "click", () => {
-    if (outlinePinned) closeDocumentOutline({ dismiss: true });
+    if (outlinePinned || (appState.compactLayout.matches && element("document-outline").hasAttribute("data-open")))
+      closeDocumentOutline({ dismiss: true });
     else openDocumentOutline({ pin: true });
   });
-  listen(element("document-outline"), "pointerenter", () => openDocumentOutline());
-  listen(element("document-outline"), "pointerleave", () => {
+  listen(element("document-outline"), "pointerenter", (event) => {
+    if (event.pointerType === "mouse") openDocumentOutline();
+  });
+  listen(element("document-outline"), "pointerleave", (event) => {
+    if (event.pointerType !== "mouse") return;
     outlineDismissed = false;
     deferOutlineClose();
   });
-  listen(element("document-outline"), "focusin", () => openDocumentOutline());
+  listen(element("document-outline"), "focusin", () => {
+    if (!appState.compactLayout.matches || document.documentElement.dataset.input === "keyboard") openDocumentOutline();
+  });
   listen(element("document-outline"), "focusout", deferOutlineClose);
   listen(element("document-outline"), "keydown", navigateOutlineKeys);
   listen(document, "pointerdown", (event) => {
@@ -86,13 +77,10 @@ export function initializeNavigationOutline(): void {
   listen(window, "resize", scheduleOutlineLocation);
 }
 export function scheduleOutlineRefresh(
-  changes: unknown = null,
+  changes: SourceChanges | null = null,
   delay = settingsState.webPreferences.outlineDelayMs,
 ): void {
   const pending = appState.outlineTimer !== null;
-  if (changes !== null && changes !== undefined && !isSourceChanges(changes)) {
-    throw new Error("The Source editor emitted an invalid outline change range.");
-  }
   clearTimer(appState.outlineTimer);
   appState.outlineChanges = pending ? null : (changes ?? null);
   appState.outlineTimer = window.setTimeout(refreshOutline, delay);

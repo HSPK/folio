@@ -1,4 +1,21 @@
 use super::*;
+use axum::body::Bytes;
+use tokio::sync::watch;
+use tokio::time::{Instant as TokioInstant, sleep_until};
+
+const PRESENCE_INTERVAL: Duration = Duration::from_millis(33);
+
+async fn presence_after(
+    presence: &mut watch::Receiver<()>,
+    deadline: TokioInstant,
+) -> Result<(), watch::error::RecvError> {
+    // Wait before consuming the watch version: another select branch can
+    // cancel this wait without losing the trailing roster/caret update.
+    if TokioInstant::now() < deadline {
+        sleep_until(deadline).await;
+    }
+    presence.changed().await
+}
 
 async fn json(socket: &mut WebSocket, value: &Outgoing) -> Result<(), String> {
     let text = serde_json::to_string(value).map_err(|error| error.to_string())?;
@@ -8,11 +25,11 @@ async fn json(socket: &mut WebSocket, value: &Outgoing) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn packet(update: &[u8]) -> Message {
+pub(super) fn packet(update: &[u8]) -> Bytes {
     let mut bytes = Vec::with_capacity(update.len() + 4);
     bytes.extend_from_slice(&0u32.to_le_bytes());
     bytes.extend_from_slice(update);
-    Message::Binary(bytes.into())
+    bytes.into()
 }
 
 fn session_valid(state: &AppState, ticket: &Ticket) -> bool {
@@ -48,7 +65,7 @@ fn authorize_socket(state: &AppState, ticket: &Ticket, path: &str) -> Result<(),
 
 pub(super) async fn connected(mut socket: WebSocket, state: Arc<AppState>, ticket: Ticket) {
     let id = match random_id() {
-        Ok(id) => id,
+        Ok(id) => Arc::<str>::from(id),
         Err(error) => {
             let _ = json(
                 &mut socket,
@@ -77,8 +94,13 @@ pub(super) async fn connected(mut socket: WebSocket, state: Arc<AppState>, ticke
     }
     let flush = match ticket.room.lock() {
         Ok(mut room) => {
-            let joined = room.peers.remove(&id).is_some();
-            room.publish_presence();
+            let joined = room.peers.remove(id.as_ref()).is_some();
+            if joined {
+                room.publish_presence();
+                if room.peers.is_empty() {
+                    room.state.release_replica();
+                }
+            }
             joined && room.peers.is_empty() && room.dirty && !room.failed && !room.stopped
         }
         Err(_) => {
@@ -101,7 +123,7 @@ async fn run_socket(
     socket: &mut WebSocket,
     state: &Arc<AppState>,
     ticket: &Ticket,
-    id: &str,
+    id: &Arc<str>,
 ) -> Result<(), String> {
     if !session_valid(state, ticket) {
         return Err("Your login expired. Log in again; your local edits are kept.".into());
@@ -116,7 +138,7 @@ async fn run_socket(
     let (welcome, snapshot, mut events, mut presence) = {
         let state = state.clone();
         let ticket = ticket.clone();
-        let id = id.to_owned();
+        let id = id.to_string();
         tokio::task::spawn_blocking(move || -> Result<_, String> {
             let _save = state
                 .saves
@@ -159,7 +181,7 @@ async fn run_socket(
                     blocked: room.failed,
                     writable,
                 },
-                room.snapshot(),
+                packet(room.state.snapshot()),
                 events,
                 room.presence_changed.subscribe(),
             ))
@@ -169,13 +191,14 @@ async fn run_socket(
     };
     json(socket, &welcome).await?;
     socket
-        .send(packet(&snapshot))
+        .send(Message::Binary(snapshot))
         .await
         .map_err(|error| error.to_string())?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
     let mut last_seen = Instant::now();
     let mut window = Instant::now();
     let mut count = 0;
+    let mut next_presence = TokioInstant::now();
     loop {
         tokio::select! {
             received = socket.recv() => {
@@ -194,10 +217,11 @@ async fn run_socket(
                         let sequence = u32::from_le_bytes(bytes[..4].try_into().map_err(|_| "Invalid packet.")?);
                         let room = ticket.room.clone();
                         let actor = ticket.name.clone();
+                        let sender = id.clone();
                         let update = bytes.slice(4..);
                         tokio::task::spawn_blocking(move || {
                             room.lock().map_err(|_| "The room is unavailable.".to_owned())?
-                                .apply(&update, &actor).map_err(|error| error.message)
+                                .apply(&update, &actor, sender).map_err(|error| error.message)
                         }).await.map_err(|error| error.to_string())??;
                         json(socket, &Outgoing::Ack { sequence }).await?;
                     }
@@ -212,8 +236,7 @@ async fn run_socket(
                                     return Err("Invalid collaborator cursor.".into());
                                 }
                                 let mut room = ticket.room.lock().map_err(|_| "The room is unavailable.")?;
-                                if let Some(peer) = room.peers.get_mut(id) { peer.cursor = cursor; }
-                                room.publish_presence();
+                                room.set_cursor(id, cursor);
                             }
                             Incoming::Save => {
                                 state.authorize(Some(&path), true).map_err(|error| error.message)?;
@@ -229,10 +252,13 @@ async fn run_socket(
                 }
             }
             event = events.recv() => {
+                if event.as_ref().is_ok_and(|event| event.is_echo_for(id)) {
+                    continue;
+                }
                 let path = ticket.room.lock().map_err(|_| "The room is unavailable.")?.path.clone();
                 authorize_socket(state, ticket, &path)?;
                 match event {
-                    Ok(Event::Update(update)) => socket.send(packet(&update)).await.map_err(|error| error.to_string())?,
+                    Ok(Event::Update { packet, .. }) => socket.send(Message::Binary(packet)).await.map_err(|error| error.to_string())?,
                     Ok(Event::Saved(document)) => json(socket, &Outgoing::Saved { document }).await?,
                     Ok(Event::Error(message)) => json(socket, &Outgoing::Error { message }).await?,
                     Ok(Event::Reset(message)) => { json(socket, &Outgoing::Reset { message }).await?; break; }
@@ -240,15 +266,18 @@ async fn run_socket(
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
-            changed = presence.changed() => {
+            changed = presence_after(&mut presence, next_presence) => {
                 if changed.is_err() { break; }
-                let (path, users) = {
-                    let room = ticket.room.lock().map_err(|_| "The room is unavailable.")?;
-                    (room.path.clone(), room.presence())
+                let (path, frame) = {
+                    let mut room = ticket.room.lock().map_err(|_| "The room is unavailable.")?;
+                    presence.borrow_and_update();
+                    (room.path.clone(), room.presence_frame()?)
                 };
                 authorize_socket(state, ticket, &path)?;
-                json(socket, &Outgoing::Presence { users }).await?;
+                socket.send(Message::Text(frame)).await.map_err(|error| error.to_string())?;
+                next_presence = TokioInstant::now() + PRESENCE_INTERVAL;
             }
+
             _ = heartbeat.tick() => {
                 let path = ticket.room.lock().map_err(|_| "The room is unavailable.")?.path.clone();
                 authorize_socket(state, ticket, &path)?;
@@ -262,4 +291,25 @@ async fn run_socket(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn interrupting_a_presence_cooldown_does_not_consume_the_trailing_update() {
+        let (sender, mut receiver) = watch::channel(());
+        sender.send_replace(());
+        tokio::select! {
+            biased;
+            _ = presence_after(&mut receiver, TokioInstant::now() + Duration::from_secs(60)) => panic!("cooldown ended early"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(receiver.has_changed().unwrap());
+        presence_after(&mut receiver, TokioInstant::now())
+            .await
+            .unwrap();
+        assert!(!receiver.has_changed().unwrap());
+    }
 }

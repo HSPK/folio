@@ -24,6 +24,8 @@ interface PreviewAction {
 const key = new PluginKey<Preview[]>("folioPendingImages");
 let serial = 0;
 
+export const hasPendingImagePreviews = (view: EditorView) => Boolean(key.getState(view.state)?.length);
+
 export function imagePreviewPlugin() {
   return new Plugin({
     key,

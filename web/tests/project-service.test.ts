@@ -6,7 +6,16 @@ import { createProjectService } from "../frontend/services/projects";
 import type { Project, ProjectChange } from "../frontend/models/projects";
 
 type Ports = Parameters<typeof createProjectService>[0];
-const first: Project = { id: "first", name: "First", owned: true, shared: "edit", pages: {}, imageDirectory: "images" };
+const first: Project = {
+  id: "first",
+  name: "First",
+  owned: true,
+  shared: "edit",
+  pages: {},
+  folders: {},
+  folderIds: {},
+  imageDirectory: "images",
+};
 const second: Project = { ...first, id: "second", name: "Second" };
 function deferred<T>() {
   let resolve!: (value: T) => void;

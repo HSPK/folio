@@ -9,6 +9,9 @@ function accountIdentity(user) {
 function normalizeNotePath(path) {
   return path.replace(/\\/g, "/");
 }
+function parentDirectory(path) {
+  return path.slice(0, Math.max(0, path.lastIndexOf("/")));
+}
 function noteName(path) {
   const name = normalizeNotePath(path).split("/").at(-1) ?? "";
   return name.replace(/\.(?:md|markdown)$/i, "") || name;
@@ -352,6 +355,38 @@ function decodedEncryptedDraft(value) {
   };
 }
 
+// frontend/models/folder-permissions.ts
+function nearestRule(project, directory) {
+  for (let path = directory; path; path = parentDirectory(path)) {
+    if (Object.hasOwn(project.folders, path)) return path;
+  }
+  return null;
+}
+function folderAccess(project, directory) {
+  const path = nearestRule(project, directory);
+  return path === null ? project.owned ? project.shared : project.access : project.folders[path];
+}
+function fileAccess(project, path) {
+  return Object.hasOwn(project.pages, path) ? project.pages[path] : folderAccess(project, parentDirectory(path));
+}
+function canCreateInFolder(scope, directory) {
+  return typeof scope === "boolean" ? scope : scope.owned || folderAccess(scope, directory) === "edit";
+}
+function hasRuleAtOrBelow(project, path) {
+  return [project.pages, project.folders].some(
+    (rules) => Object.keys(rules).some((entry) => entry === path || entry.startsWith(`${path}/`))
+  );
+}
+function canCreateAt(scope, path) {
+  return typeof scope === "boolean" ? scope : scope.owned || canCreateInFolder(scope, parentDirectory(path)) && !hasRuleAtOrBelow(scope, path);
+}
+function movableSource(project, path, kind) {
+  return project.owned || canCreateInFolder(project, parentDirectory(path)) && (kind === "directory" ? folderAccess(project, path) : fileAccess(project, path)) === "edit" && !hasRuleAtOrBelow(project, path);
+}
+function movableEntry(project, path, kind, destination) {
+  return movableSource(project, path, kind) && !hasRuleAtOrBelow(project, destination) && (project.owned || canCreateInFolder(project, parentDirectory(destination)) && nearestRule(project, parentDirectory(path)) === nearestRule(project, parentDirectory(destination)));
+}
+
 // frontend/models/library.ts
 function fileLabel(file) {
   return file.title?.trim() || noteName(file.name);
@@ -468,9 +503,10 @@ function projectSharing(value) {
   return value;
 }
 function documentSharing(value) {
-  if (value === "inherit" || value === "publicRead" || value === "publicEdit") return value;
-  return projectSharing(value);
+  if (value === "publicRead" || value === "publicEdit") return value;
+  return folderSharing(value);
 }
+var folderSharing = (value) => value === "inherit" ? value : projectSharing(value);
 function projectSource(value) {
   if (value !== "new" && value !== "folder") throw new Error("Choose new or folder as the project source.");
   return value;
@@ -554,6 +590,8 @@ export {
   accountIdentity,
   browserDocumentTitle,
   buildFileTree,
+  canCreateAt,
+  canCreateInFolder,
   clearPageCodes,
   compactPageUrl,
   createDocumentModel,
@@ -567,8 +605,11 @@ export {
   documentSharing,
   entryDestination,
   expandedPageUrl,
+  fileAccess,
   fileLabel,
   filterNotes,
+  folderAccess,
+  folderSharing,
   formatByteCount,
   isDirty,
   isPublicPage,
@@ -577,11 +618,14 @@ export {
   isShareId,
   makeNoteUrl,
   markdownByteLength,
+  movableEntry,
+  movableSource,
   normalizeEditorText,
   normalizeNotePath,
   noteDisplayTitle,
   noteName,
   ownedProjectChange,
+  parentDirectory,
   parseHiddenPatterns,
   projectSharing,
   projectSource,

@@ -7,7 +7,7 @@ export function ProjectDialog() {
       <dialog id="projects-dialog" class="projects-dialog" aria-labelledby="projects-title" data-view="browse">
         <header class="projects-heading">
           <div class="project-heading-title">
-            <IconButton id="project-back" label="Back to projects" title="Back" icon="arrow-left" hidden />
+            <IconButton id="project-back" label="Back to projects" icon="arrow-left" hidden />
             <h2 id="projects-title">Projects</h2>
           </div>
           <div class="project-toolbar">
@@ -120,11 +120,11 @@ export function ProjectDialog() {
               </label>
             </div>
             <section id="sharing-documents-section" class="project-permissions" hidden>
-              <h3>Page permissions</h3>
+              <h3>Folder and file permissions</h3>
               <div
                 id="sharing-documents"
                 class="projects-list"
-                aria-label="Documents with independent permissions"
+                aria-label="Folders and files with independent permissions"
               ></div>
             </section>
             <p id="sharing-error" class="notice is-error dialog-status" role="alert" data-inline-status hidden></p>

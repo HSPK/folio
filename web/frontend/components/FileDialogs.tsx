@@ -10,7 +10,7 @@ import {
 import { createTreeEntry, duplicateTreeFile } from "../runtime/navigation/creation";
 import { closeFileDetails } from "../runtime/navigation/file-properties";
 import { element } from "../types/elements";
-import { navigateMenu } from "./primitives";
+import { IconButton, navigateMenu } from "./primitives";
 
 /** Keep file-operation forms and their controller references stable between openings. */
 export function FileDialogs() {
@@ -142,6 +142,9 @@ export function FileDialogs() {
         <button type="button" role="menuitem" data-file-action="share" data-menu-icon="users">
           Share file
         </button>
+        <button type="button" role="menuitem" data-file-action="folder-permissions" data-menu-icon="users">
+          Folder permissions
+        </button>
         <button type="button" role="menuitem" data-file-action="copy-link" data-menu-icon="link">
           Copy link
         </button>
@@ -171,7 +174,10 @@ export function FileDialogs() {
         <div id="file-icon-choices" class="context-icons" role="group" aria-label="Icon"></div>
       </div>
       <dialog id="details-dialog" aria-labelledby="details-title">
-        <h2 id="details-title">Properties</h2>
+        <header class="workspace-heading">
+          <h2 id="details-title">Properties</h2>
+          <IconButton id="details-close" label="Close properties" icon="x" onClick={() => void closeFileDetails()} />
+        </header>
         <dl class="file-details">
           <div>
             <dt>Name</dt>

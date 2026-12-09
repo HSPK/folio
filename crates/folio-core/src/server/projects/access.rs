@@ -1,6 +1,37 @@
-use std::sync::Arc;
+mod mutations;
+mod recycled;
+
+use std::{collections::BTreeSet, sync::Arc};
 
 use super::{ApiError, Library, Project, Registry, Sharing, Summary, files};
+
+fn parent(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(parent, _)| parent)
+}
+
+fn folder_level(project: &Project, path: Option<&str>) -> Sharing {
+    path.and_then(|path| project.folder_rule(path))
+        .unwrap_or(project.shared)
+}
+
+fn boundary<'a>(project: &Project, path: &'a str) -> Option<&'a str> {
+    std::iter::successors(Some(path), |p| parent(p)).find(|p| project.folders.contains_key(*p))
+}
+
+fn within(path: &str, root: &str) -> bool {
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|tail| tail.starts_with('/'))
+}
+
+fn has_rules_below(project: &Project, root: &str) -> bool {
+    project
+        .pages
+        .keys()
+        .chain(project.folders.keys())
+        .any(|p| within(p, root))
+}
 
 #[derive(Clone)]
 pub(crate) struct Access {
@@ -13,45 +44,6 @@ pub(crate) struct Access {
 }
 
 impl Access {
-    pub(in crate::server) fn privatize_recycled(
-        &self,
-        root: &str,
-        documents: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
-    ) -> Result<(), ApiError> {
-        self.owner()?;
-        let prefix = format!("{root}/");
-        self.registry.mutate(|catalog| {
-            let project = catalog
-                .projects
-                .get_mut(&self.id)
-                .filter(|p| p.owned(&self.identity) && p.root == self.library.root.path())
-                .ok_or_else(|| ApiError::forbidden("The project or owner changed."))?;
-            for (path, assets) in documents {
-                project.pages.insert(path.clone(), Sharing::Private);
-                // Keep historical attachment restrictions as well as current references.
-                project
-                    .attachments
-                    .entry(path.clone())
-                    .or_default()
-                    .extend(assets.iter().cloned());
-            }
-            if project.pages.len() > 5000 {
-                return Err(ApiError::conflict(
-                    "The document permission limit was reached.",
-                ));
-            }
-            for (path, level) in &mut project.pages {
-                if path == root || path.starts_with(&prefix) {
-                    *level = Sharing::Private;
-                }
-            }
-            project
-                .public_links
-                .retain(|path, _| path != root && !path.starts_with(&prefix));
-            Ok(())
-        })
-    }
-
     pub(in crate::server) fn actor(&self) -> &str {
         self.guest
             .as_ref()
@@ -85,10 +77,6 @@ impl Access {
         self.username == username
     }
 
-    pub(in crate::server) fn project(&self) -> Result<Project, ApiError> {
-        self.with_project(|project| Ok(project.clone()))
-    }
-
     pub(in crate::server) fn directory_changed(&self) -> Result<bool, ApiError> {
         Ok(self
             .registry
@@ -111,7 +99,7 @@ impl Access {
             operation(project)
         };
         match &self.guest {
-            Some(guest) => operation(&self.registry.guest_project(&self.id, guest)?),
+            Some(guest) => self.registry.with_guest_project(&self.id, guest, operation),
             None => self
                 .registry
                 .with_project(&self.id, &self.identity, operation),
@@ -130,7 +118,7 @@ impl Access {
     }
 
     pub(in crate::server) fn public_valid(&self) -> bool {
-        self.guest.is_some() && self.project().is_ok()
+        self.guest.is_some() && self.with_project(|_| Ok(())).is_ok()
     }
 
     fn permission(&self, project: &Project, path: Option<&str>) -> Sharing {
@@ -164,17 +152,17 @@ impl Access {
     ) -> Result<Option<String>, ApiError> {
         #[cfg(any(windows, target_os = "macos"))]
         {
-            if !project.pages.is_empty() {
-                match path
-                    .filter(|path| files::is_markdown(path) || files::panels::kind(path).is_some())
-                {
-                    Some(path) => match self.library.root.canonical_file_path(path) {
-                        Ok(path) => return Ok(Some(path)),
-                        Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => {}
-                        Err(error) => return Err(error),
-                    },
-                    None => {}
-                }
+            if let Some(path) = path.filter(|_| {
+                !project.pages.is_empty() || !project.folders.is_empty() || self.is_public()
+            }) {
+                let root = &self.library.root;
+                return match root.canonical_file_path(path) {
+                    Ok(path) => Ok(Some(path)),
+                    Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => {
+                        root.canonical_destination(path).map(Some)
+                    }
+                    Err(error) => Err(error),
+                };
             }
         }
         let _ = (project, path);
@@ -227,56 +215,86 @@ impl Access {
         Ok(())
     }
 
+    pub(in crate::server) fn directory(&self, path: &str, write: bool) -> Result<(), ApiError> {
+        files::validate_directory_path(path)?;
+        if self.is_public() {
+            return Err(ApiError::forbidden("Public links cannot access folders."));
+        }
+        self.with_project(|project| {
+            #[cfg(any(windows, target_os = "macos"))]
+            let canonical = self.library.root.canonical_directory_path(path)?;
+            #[cfg(any(windows, target_os = "macos"))]
+            let path = canonical.as_str();
+            let level = project.folder_rule(path).unwrap_or(project.shared);
+            if !project.owned(&self.identity)
+                && level < if write { Sharing::Edit } else { Sharing::Read }
+            {
+                return Err(ApiError::forbidden("This folder is private or read-only."));
+            }
+            Ok(())
+        })
+    }
+
     pub(in crate::server) fn tree(&self) -> Result<files::Tree, ApiError> {
         if self.is_public() {
             return Err(ApiError::forbidden("Public links cannot browse projects."));
         }
-        let project = self.project()?;
-        if project.permission(&self.identity, None) != Sharing::Private {
+        self.with_project(|project| {
+            let tree = self.tree_for(project)?;
+            // A rename or rule change during a scan can put different files
+            // under the captured paths. Never publish that mixed snapshot.
+            self.with_project(|current| {
+                if std::ptr::eq(project, current) {
+                    Ok(tree)
+                } else {
+                    Err(ApiError::conflict(
+                        "Permissions changed while listing. Refresh the project.",
+                    ))
+                }
+            })
+        })
+    }
+
+    fn tree_for(&self, project: &Project) -> Result<files::Tree, ApiError> {
+        if project.permission(&self.identity, None) != Sharing::Private
+            || !project.folders.is_empty()
+        {
             let mut tree = self.library.root.tree()?;
             tree.root = self.id.clone();
-            tree.files.retain(|file| {
-                project.permission(&self.identity, Some(&file.path)) != Sharing::Private
-            });
-            if !project.owned(&self.identity) && !tree.panel_files.is_empty() {
-                let mut restricted = std::collections::BTreeSet::new();
-                for (note, level) in &project.pages {
-                    if *level != Sharing::Private || !files::is_markdown(note) {
-                        continue;
-                    }
-                    if let Some(assets) = project.attachments.get(note) {
-                        restricted.extend(assets.iter().cloned());
-                    }
-                    match self.library.root.source_document(note) {
-                        Ok(doc) => restricted.extend(crate::server::markdown::referenced_assets(
-                            note,
-                            &doc.content,
-                        )),
-                        Err(err) if err.status == axum::http::StatusCode::NOT_FOUND => {}
-                        Err(err) => return Err(err),
-                    }
-                }
+            if project.owned(&self.identity) {
+                return Ok(tree);
+            }
+            tree.directories
+                .retain(|d| folder_level(project, Some(&d.path)) != Sharing::Private);
+            if !tree.panel_files.is_empty() {
+                let restricted = self.restricted_assets(project, Some(&tree))?;
                 tree.panel_files.retain(|p| {
-                    project.permission(&self.identity, Some(p)) != Sharing::Private
-                        && (project
-                            .pages
-                            .get(p)
-                            .is_some_and(|level| *level != Sharing::Private)
-                            || matches!(self.includes_asset(&restricted, p), Ok(false)))
+                    project.sharing(Some(p)) != Sharing::Private
+                        && (project.pages.contains_key(p)
+                            || restricted.as_ref().is_some_and(|paths| {
+                                matches!(self.includes_asset(paths, p), Ok(false))
+                            }))
                 });
             }
+            // Directory titles come from a case-insensitive index.md match. Inspect
+            // the actual scanned entries, not a guessed spelling of the index.
+            let hidden_titles = tree
+                .files
+                .iter()
+                .filter_map(|file| {
+                    (file.name.eq_ignore_ascii_case("index.md")
+                        && project.sharing(Some(&file.path)) == Sharing::Private)
+                        .then(|| parent(&file.path))
+                        .flatten()
+                })
+                .collect::<BTreeSet<_>>();
             for directory in &mut tree.directories {
-                if !project.owned(&self.identity)
-                    && project.pages.iter().any(|(path, level)| {
-                        *level == Sharing::Private
-                            && path.rsplit_once('/').is_some_and(|(parent, name)| {
-                                parent == directory.path && name.eq_ignore_ascii_case("index.md")
-                            })
-                    })
-                {
+                if hidden_titles.contains(directory.path.as_str()) {
                     directory.title = None;
                 }
             }
+            tree.files
+                .retain(|file| project.sharing(Some(&file.path)) != Sharing::Private);
             return Ok(tree);
         }
         let mut entries = Vec::new();
@@ -320,62 +338,122 @@ impl Access {
         document: Option<&str>,
     ) -> Result<(), ApiError> {
         files::validate_relative(path)?;
-        let project = self.project()?;
+        self.with_project(|project| self.asset_for(project, path, document))
+    }
+
+    fn asset_for(
+        &self,
+        project: &Project,
+        path: &str,
+        document: Option<&str>,
+    ) -> Result<(), ApiError> {
         if !self.is_public() && project.owned(&self.identity) {
             return Ok(());
         }
-        let canonical = self.canonical_permission_path(&project, Some(path))?;
+        let canonical = self.canonical_permission_path(project, Some(path))?;
         let path = canonical.as_deref().unwrap_or(path);
-        if files::panels::kind(path).is_some() && project.pages.contains_key(path) {
-            self.check(Some(path), false)?;
+        let direct = self.permission(project, Some(path)) >= Sharing::Read;
+        if project.pages.get(path) == Some(&Sharing::Private) || files::is_markdown(path) && !direct
+        {
+            return Err(ApiError::forbidden("This document is private."));
+        }
+        if files::panels::kind(path).is_some() && project.pages.contains_key(path) && direct {
             return Ok(());
         }
-        if files::is_markdown(path) {
-            self.check(Some(path), false)?;
-        }
-        for (private, level) in &project.pages {
-            if *level != Sharing::Private || !files::is_markdown(private) {
-                continue;
-            }
-            let mut referenced = match project.attachments.get(private) {
-                Some(paths) => self.includes_asset(paths, path)?,
-                None => false,
-            };
-            if !referenced {
-                match self.library.root.source_document(private) {
-                    Ok(doc) => {
-                        referenced = self.includes_asset(
-                            &crate::server::markdown::referenced_assets(private, &doc.content),
-                            path,
-                        )?
-                    }
-                    Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => {}
-                    Err(error) => return Err(error),
+        if self.is_public() || !direct {
+            let granted = match document {
+                Some(document)
+                    if project.pages.contains_key(document)
+                        && self.permission(project, Some(document)) >= Sharing::Read
+                        && self
+                            .library
+                            .root
+                            .canonical_document_path(document)
+                            .is_ok_and(|p| p == document) =>
+                {
+                    project
+                        .attachments
+                        .get(document)
+                        .map(|paths| self.includes_asset(paths, path))
+                        .transpose()?
+                        .unwrap_or(false)
                 }
-            }
-            if referenced {
+                _ => false,
+            };
+            if !granted {
                 return Err(ApiError::forbidden(
-                    "This attachment belongs to a private document.",
+                    "This attachment was not included when the page was shared.",
                 ));
             }
         }
-        if !self.is_public() && project.permission(&self.identity, None) >= Sharing::Read {
-            return Ok(());
-        }
-        let document = document
-            .ok_or_else(|| ApiError::forbidden("A shared page is required for this attachment."))?;
-        self.check(Some(document), false)?;
-        if !self
-            .project()?
-            .attachments
-            .get(document)
-            .is_some_and(|paths| paths.contains(path))
+        let restricted = self.restricted_assets(project, None)?;
+        if restricted
+            .as_ref()
+            .map(|paths| self.includes_asset(paths, path))
+            .transpose()?
+            .unwrap_or(true)
         {
             return Err(ApiError::forbidden(
-                "This attachment was not included when the page was shared.",
+                "This attachment may belong to a private document.",
             ));
         }
         Ok(())
+    }
+
+    // Both live references and historical share snapshots protect attachments
+    // stored outside the note's own directory. An incomplete scan is not proof
+    // that a file is unreferenced.
+    fn restricted_assets(
+        &self,
+        project: &Project,
+        tree: Option<&files::Tree>,
+    ) -> Result<Option<BTreeSet<String>>, ApiError> {
+        let mut private = project
+            .pages
+            .iter()
+            .filter(|(p, level)| **level == Sharing::Private && files::is_markdown(p))
+            .map(|(p, _)| p.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut restricted = BTreeSet::new();
+        for (path, assets) in &project.attachments {
+            if project.sharing(Some(path)) == Sharing::Private {
+                restricted.extend(assets.iter().cloned());
+            }
+        }
+        let scanned;
+        if project
+            .folders
+            .values()
+            .any(|level| *level == Sharing::Private)
+        {
+            let tree = match tree {
+                Some(tree) => tree,
+                None => {
+                    scanned = self.library.root.tree()?;
+                    &scanned
+                }
+            };
+            if tree.truncated {
+                return Ok(None);
+            }
+            private.extend(
+                tree.files
+                    .iter()
+                    .filter(|file| {
+                        project.folder_rule(&file.path) == Some(Sharing::Private)
+                            && project.sharing(Some(&file.path)) == Sharing::Private
+                    })
+                    .map(|file| file.path.as_str()),
+            );
+        }
+        for note in private {
+            match self.library.root.referenced_assets(note) {
+                Ok(references) => restricted.extend(references),
+                Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => {}
+                Err(_) => return Ok(None),
+            }
+        }
+        Ok(Some(restricted))
     }
 
     fn includes_asset(
@@ -388,7 +466,13 @@ impl Access {
         }
         #[cfg(any(windows, target_os = "macos"))]
         if !paths.is_empty() {
-            let canonical = self.library.root.canonical_file_path(path)?;
+            let canonical = match self.library.root.canonical_file_path(path) {
+                Ok(path) => path,
+                Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => {
+                    self.library.root.canonical_destination(path)?
+                }
+                Err(error) => return Err(error),
+            };
             for candidate in paths {
                 match self.library.root.canonical_file_path(candidate) {
                     Ok(candidate) if candidate == canonical => return Ok(true),
@@ -401,10 +485,48 @@ impl Access {
         Ok(false)
     }
 
-    pub(in crate::server) fn image_directory(&self) -> Result<String, ApiError> {
-        Ok(self.project()?.image_directory)
+    pub(in crate::server) fn remember_private_assets(
+        &self,
+        path: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), ApiError> {
+        let protected = |project: &Project| {
+            project.sharing(Some(path)) == Sharing::Private
+                && (project.pages.contains_key(path) || project.folder_rule(path).is_some())
+        };
+        if self.is_public() || !self.with_project(|project| Ok(protected(project)))? {
+            return Ok(());
+        }
+        let mut refs = crate::server::markdown::referenced_assets(path, old);
+        refs.extend(crate::server::markdown::referenced_assets(path, new));
+        if refs.is_empty()
+            || self.with_project(|p| {
+                Ok(p.attachments
+                    .get(path)
+                    .is_some_and(|known| refs.is_subset(known)))
+            })?
+        {
+            return Ok(());
+        }
+        self.registry.mutate(|catalog| {
+            let project = catalog
+                .projects
+                .get_mut(&self.id)
+                .filter(|p| p.root == self.library.root.path())
+                .ok_or_else(|| ApiError::forbidden("The project changed."))?;
+            if protected(project) {
+                let known = project.attachments.entry(path.to_owned()).or_default();
+                known.extend(refs);
+                if known.len() > 5000 {
+                    return Err(ApiError::conflict(
+                        "This document's protected attachment limit was reached.",
+                    ));
+                }
+            }
+            Ok(())
+        })
     }
-
     pub(in crate::server) fn allow_uploaded_image(
         &self,
         document: &str,
@@ -433,101 +555,6 @@ impl Access {
                     ));
                 }
                 paths.insert(image.into());
-            }
-            Ok(())
-        })
-    }
-
-    pub(in crate::server) fn movable(&self, path: &str, destination: &str) -> Result<(), ApiError> {
-        self.check(None, true)?;
-        self.check(Some(path), true)?;
-        self.check(Some(destination), true)?;
-        let project = self.project()?;
-        if !project.owned(&self.identity) && !project.pages.is_empty() && !files::is_markdown(path)
-        {
-            return Err(ApiError::forbidden(
-                "Only the owner can move folders while document-specific permissions are configured.",
-            ));
-        }
-        if project
-            .pages
-            .keys()
-            .any(|shared| shared == destination || shared.starts_with(&format!("{destination}/")))
-        {
-            return Err(ApiError::conflict(
-                "The destination already has page permissions. Choose another destination.",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(in crate::server) fn relocate_permissions(
-        &self,
-        old: &str,
-        new: &str,
-    ) -> Result<(), ApiError> {
-        if self.is_public() {
-            return Err(ApiError::forbidden(
-                "Public links cannot move project resources.",
-            ));
-        }
-        self.registry.mutate(|catalog| {
-            let project = catalog
-                .projects
-                .get_mut(&self.id)
-                .ok_or_else(|| ApiError::forbidden("This project no longer exists."))?;
-            if project.permission(&self.identity, None) < Sharing::Edit
-                || project.permission(&self.identity, Some(old)) < Sharing::Edit
-            {
-                return Err(ApiError::forbidden("Move permission was removed."));
-            }
-            let moved = |path: &str| {
-                (path == old || path.starts_with(&format!("{old}/")))
-                    .then(|| format!("{new}{}", &path[old.len()..]))
-            };
-            let targets = project
-                .pages
-                .keys()
-                .filter(|path| *path == new || path.starts_with(&format!("{new}/")))
-                .cloned()
-                .collect::<std::collections::BTreeSet<_>>();
-            let pages = project
-                .pages
-                .keys()
-                .filter_map(|path| moved(path).map(|next| (path.clone(), next)))
-                .collect::<Vec<_>>();
-            for (path, next) in pages {
-                if let Some(level) = project.pages.remove(&path) {
-                    project.pages.entry(next).or_insert(level);
-                }
-            }
-            let links = project
-                .public_links
-                .keys()
-                .filter_map(|path| moved(path).map(|next| (path.clone(), next)))
-                .collect::<Vec<_>>();
-            for (path, next) in links {
-                if let Some(link) = project.public_links.remove(&path) {
-                    if !targets.contains(&next) {
-                        project.public_links.entry(next).or_insert(link);
-                    }
-                }
-            }
-            let documents = project
-                .attachments
-                .keys()
-                .filter_map(|path| moved(path).map(|next| (path.clone(), next)))
-                .collect::<Vec<_>>();
-            for (path, next) in documents {
-                if let Some(assets) = project.attachments.remove(&path) {
-                    project.attachments.entry(next).or_default().extend(assets);
-                }
-            }
-            for assets in project.attachments.values_mut() {
-                *assets = assets
-                    .iter()
-                    .map(|path| moved(path).unwrap_or_else(|| path.clone()))
-                    .collect();
             }
             Ok(())
         })

@@ -9,7 +9,7 @@ use axum::{
     Json,
     extract::{Extension, rejection::JsonRejection},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,6 +21,22 @@ use std::{
 pub(super) struct Delete {
     id: String,
     version: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Manifest<T> {
+    Directory {
+        members: T,
+        permissions: RecycledPermissions,
+    },
+    Legacy(T),
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct RecycledPermissions {
+    pub(super) folders: BTreeMap<String, super::projects::Sharing>,
+    pub(super) inherited: BTreeSet<String>,
 }
 
 pub(super) async fn delete(
@@ -81,12 +97,25 @@ pub(super) async fn delete(
                     store.record(&doc, state.actor(), "delete")?;
                 }
             }
-            if let Some(access) = &state.access {
-                access.privatize_recycled(&root.path, &documents)?;
-            }
             work.check()?;
-            store.recycle_entry(
+            let directory = root.kind == ResourceKind::Directory;
+            let permissions = state
+                .access
+                .as_ref()
+                .map(|access| access.privatize_recycled(&root.path, directory, &documents))
+                .transpose()?;
+            let manifest = match permissions {
+                Some(permissions) if directory => Manifest::Directory {
+                    members: &members,
+                    permissions,
+                },
+                _ => Manifest::Legacy(&members),
+            };
+            let encoded = serde_json::to_vec(&manifest)
+                .map_err(|_| ApiError::internal("Could not encode the recycle manifest."))?;
+            let result = store.recycle_entry(
                 &members,
+                &encoded,
                 inventory.size,
                 &version,
                 state.actor(),
@@ -98,7 +127,15 @@ pub(super) async fn delete(
                     }
                     Ok(())
                 },
-            )
+            );
+            if result.is_err() && verify(&movement, false, &inventory, work).is_ok() {
+                if let (Some(access), Manifest::Directory { permissions, .. }) =
+                    (&state.access, &manifest)
+                {
+                    access.restore_folder_permissions(&root.path, permissions, &members)?;
+                }
+            }
+            result
         })?;
         invalidate(state, &root.path)?;
         Ok(json!({"id":id, "path":root.path, "resourceId":root.id}))
@@ -125,8 +162,15 @@ pub(super) fn restore(
     }
     let movement = state.root.recycle_move(&root, true)?;
     let inventory = movement.inspect(true, &|| work.check())?;
-    let members: Vec<Resource> = serde_json::from_slice(bytes)
+    let manifest: Manifest<Vec<Resource>> = serde_json::from_slice(bytes)
         .map_err(|_| ApiError::internal("Invalid recycle manifest."))?;
+    let (members, permissions) = match manifest {
+        Manifest::Directory {
+            members,
+            permissions,
+        } => (members, permissions),
+        Manifest::Legacy(members) => (members, Default::default()),
+    };
     if members.len() != inventory.entries.len()
         || !members.iter().zip(&inventory.entries).all(|(m, (p, k))| {
             m.path == *p
@@ -148,13 +192,18 @@ pub(super) fn restore(
                 .filter(|m| m.kind == ResourceKind::Document)
                 .map(|m| (m.path.clone(), BTreeSet::new()))
                 .collect();
-            access.privatize_recycled(path, &documents)?;
+            access.privatize_recycled(path, root.kind == ResourceKind::Directory, &documents)?;
         }
         work.check()?;
         store.recover_entry(id, &members, &movement, || {
             verify(&movement, false, &inventory, work)
         })
     })?;
+    if root.kind == ResourceKind::Directory {
+        if let Some(access) = &state.access {
+            access.restore_folder_permissions(path, &permissions, &members)?;
+        }
+    }
     invalidate(state, path)?;
     Ok(json!({"id":resource, "path":path}))
 }

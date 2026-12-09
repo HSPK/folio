@@ -29,6 +29,10 @@ test("image hover and clicked block tools fade both ways, become inert immediate
   await activateBlockTools(page, image, "Image block");
   await expect(toolbar).toHaveCSS("opacity", "1");
   await expect(controls).toHaveCSS("opacity", "1");
+  await expect(toolbar).toHaveCSS("transition-duration", "0.21s, 0s");
+  await expect(controls).toHaveCSS("transition-duration", "0.12s, 0s");
+  for (const element of [toolbar, controls])
+    await expect(element).toHaveCSS("transition-timing-function", "cubic-bezier(0.19, 1, 0.22, 1), linear");
   await page.mouse.move(5, 5);
   await page.mouse.click(5, 5);
   await expect(toolbar).toBeHidden();

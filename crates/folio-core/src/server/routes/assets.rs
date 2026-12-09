@@ -164,6 +164,8 @@ web_bundle!(workspace_styles, "workspace.css", "text/css");
 web_bundle!(workspace_model, "workspace-model.mjs", "text/javascript");
 web_bundle!(app_script, "app.mjs", "text/javascript");
 web_bundle!(input_latency_script, "input-latency.mjs", "text/javascript");
+web_bundle!(pdf_script, "pdf.mjs", "text/javascript");
+web_bundle!(pdf_worker_script, "pdf.worker.mjs", "text/javascript");
 web_bundle!(model_script, "model.mjs", "text/javascript");
 web_bundle!(styles, "styles.css", "text/css");
 web_bundle!(editor_script, "editor.bundle.mjs", "text/javascript");
@@ -175,6 +177,16 @@ web_bundle!(editor_helpers, "editor-helpers.mjs", "text/javascript");
 pub(super) async fn math_font(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
     let bytes = include!(concat!(env!("OUT_DIR"), "/math_fonts.rs"));
     let mut response = embedded("font/woff2", bytes);
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    response
+}
+
+pub(super) async fn pdf_cmap(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    let bytes = include!(concat!(env!("OUT_DIR"), "/pdf_cmaps.rs"));
+    let mut response = embedded("application/octet-stream", bytes);
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=31536000, immutable"),

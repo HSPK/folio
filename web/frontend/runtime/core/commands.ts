@@ -18,7 +18,7 @@ import { createTreeEntry } from "../navigation/creation";
 import { refreshFiles } from "../navigation/library";
 import { openSettings } from "../preferences/settings";
 
-import { projectCanCreate, projectWritable } from "../projects/permissions";
+import { projectCanRename, projectWritable } from "../projects/permissions";
 import { openWorkspaceSearch } from "../search/search";
 import { publicState } from "../sharing/public";
 import { openWorkspace } from "../workspace/workspace";
@@ -86,7 +86,12 @@ export function initializeCoreCommands(): void {
         startTreeRename();
       },
       enabled: () =>
-        Boolean(noteVisible() && documentSession.resourceId && projectCanCreate() && !publicState.publicView),
+        Boolean(
+          noteVisible() &&
+          documentSession.resourceId &&
+          documentSession.current &&
+          projectCanRename(documentSession.current.path, "file"),
+        ),
     },
     {
       name: "Version history",
